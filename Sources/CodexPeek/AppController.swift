@@ -134,9 +134,11 @@ final class AppController: NSObject, NSPopoverDelegate {
                 AntigravityStatusLine.updateHelperIfInstalled(executableURL: executableURL)
             }
         }
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
-                await PriceFeed.refreshIfStale()
+                if await PriceFeed.refreshIfStale() {
+                    await self?.refreshTokenReports(force: true)
+                }
                 try? await Task.sleep(for: .seconds(60 * 60))
             }
         }
@@ -150,13 +152,12 @@ final class AppController: NSObject, NSPopoverDelegate {
             }
 
             self.triggerRefresh(reason: "startup")
-            self.refreshTokenReportIfNeeded(force: false)
-            self.refreshClaudeTokenReportIfNeeded(force: false)
+            // The cached totals may come from an older app's pricing rules.
+            self.refreshTokenReports(force: true)
             self.refreshClaudeUsage()
             self.refreshClaudeAccountUsage()
             self.refreshAgyUsage()
             self.fetchAgyUsage()
-            self.refreshAgyTokenReportIfNeeded(force: false)
         }
     }
 
@@ -223,13 +224,17 @@ final class AppController: NSObject, NSPopoverDelegate {
 
     @objc private func refreshNow() {
         triggerRefresh(reason: "manual", force: true)
-        refreshTokenReportIfNeeded(force: true)
-        refreshClaudeTokenReportIfNeeded(force: true)
+        refreshTokenReports(force: true)
         refreshClaudeUsage()
         refreshClaudeAccountUsage(force: true)
         refreshAgyUsage()
         fetchAgyUsage(force: true)
-        refreshAgyTokenReportIfNeeded(force: true)
+    }
+
+    private func refreshTokenReports(force: Bool) {
+        refreshTokenReportIfNeeded(force: force)
+        refreshClaudeTokenReportIfNeeded(force: force)
+        refreshAgyTokenReportIfNeeded(force: force)
     }
 
     func selectPrimary(_ provider: PopoverProvider) {
@@ -621,13 +626,11 @@ final class AppController: NSObject, NSPopoverDelegate {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.triggerRefresh(reason: "timer")
-                self?.refreshTokenReportIfNeeded(force: false)
-                self?.refreshClaudeTokenReportIfNeeded(force: false)
+                self?.refreshTokenReports(force: false)
                 self?.refreshClaudeUsage()
                 self?.refreshClaudeAccountUsage()
                 self?.refreshAgyUsage()
                 self?.fetchAgyUsage()
-                self?.refreshAgyTokenReportIfNeeded(force: false)
             }
         }
         refreshTimer?.tolerance = Self.refreshTolerance

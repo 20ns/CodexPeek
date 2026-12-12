@@ -39,7 +39,7 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         let weekCutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
         let monthCutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
         let files = try logFiles()
-        if let reused = memo.report(for: files, now: now) { return reused }
+        if let reused = memo.report(for: files, catalog: pricingCatalog, now: now) { return reused }
         var index = (try? indexStore?.load()) ?? TokenUsageSessionIndex()
         let parserChanged = index.claudeParserVersion != 3
         if parserChanged {
@@ -64,7 +64,7 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                 session = cached.session
             } else {
                 session = try autoreleasepool {
-                    try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt)
+                    try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt, catalog: pricingCatalog)
                 }
                 index.sessions[file.path] = IndexedSessionUsage(file: file, session: session)
                 indexChanged = true
@@ -110,7 +110,8 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                     usage: request.usage,
                     serviceTier: request.serviceTier,
                     isLongContext: request.isLongContext == true,
-                    inferenceGeo: request.inferenceGeo
+                    inferenceGeo: request.inferenceGeo,
+                    at: request.startedAt
                 ))
             }
             add(priced, since: nil, to: &report.allTime, totalsByModel: &allModels)
@@ -127,8 +128,8 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         if indexChanged {
             try? indexStore?.save(index)
         }
-        report = ClaudeLegacyUsage.backfill(report, from: projectsRootURL.deletingLastPathComponent().appendingPathComponent("stats-cache.json"))
-        memo.remember(report, for: files)
+        report = ClaudeLegacyUsage.backfill(report, from: projectsRootURL.deletingLastPathComponent().appendingPathComponent("stats-cache.json"), catalog: pricingCatalog)
+        memo.remember(report, for: files, catalog: pricingCatalog)
         return report
     }
 
@@ -216,7 +217,7 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         return buckets
     }
 
-    private func sessionUsage(from fileURL: URL, fallbackTimestamp: Date) throws -> SessionUsage? {
+    private func sessionUsage(from fileURL: URL, fallbackTimestamp: Date, catalog: TokenPricingCatalog) throws -> SessionUsage? {
         let decoder = JSONDecoder()
         var grouped: [String: PendingRequest] = [:]
         var order: [String] = []
@@ -233,7 +234,7 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             }
         }
 
-        let requests = order.compactMap { grouped[$0]?.record(fallbackTimestamp: fallbackTimestamp, catalog: pricingCatalog) }
+        let requests = order.compactMap { grouped[$0]?.record(fallbackTimestamp: fallbackTimestamp, catalog: catalog) }
         return requests.isEmpty ? nil : SessionUsage(buckets: [], requests: requests)
     }
 

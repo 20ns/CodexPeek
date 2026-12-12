@@ -11,6 +11,7 @@ struct SelfTestRunner {
         try testRateLimitSelectorFallback()
         try testFutureCodexRateLimitSelector()
         try testCurrentModelPricing()
+        try testAstraAndSolHistory()
         try testTokenUsageHistory()
         try testArchivedAndLongContextUsage()
         try testTokenCounterResetAndFork()
@@ -79,15 +80,15 @@ struct SelfTestRunner {
     private func testCurrentModelPricing() throws {
         let usage = TokenUsagePayload(inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 1_000_000, reasoningOutputTokens: 0, totalTokens: 2_000_000)
         let cost = try unwrap(TokenPricingCatalog.builtIn.estimateCost(for: "gpt-5.6-sol", usage: usage), "GPT-5.6 Sol pricing missing")
-        try expect(cost.total == 24, "GPT-5.6 Sol pricing mismatch")
+        try expect(cost.total == 35, "GPT-5.6 Sol pricing mismatch")
         let priorityCost = try unwrap(TokenPricingCatalog.builtIn.estimateCost(for: "gpt-5.6-sol", usage: usage, serviceTier: "priority"), "GPT-5.6 priority pricing missing")
-        try expect(priorityCost.total == 48, "GPT-5.6 priority pricing mismatch")
+        try expect(priorityCost.total == 70, "GPT-5.6 priority pricing mismatch")
         let gpt55PriorityCost = try unwrap(TokenPricingCatalog.builtIn.estimateCost(for: "gpt-5.5", usage: usage, serviceTier: "priority"), "GPT-5.5 priority pricing missing")
         try expect(gpt55PriorityCost.total == 87.5, "GPT-5.5 priority pricing mismatch")
         try expect(TokenPricingCatalog.builtIn.fastCreditMultiplier(for: "gpt-5.6-sol") == 2.5, "GPT-5.6 Fast credit multiplier mismatch")
         try expect(TokenPricingCatalog.builtIn.fastCreditMultiplier(for: "gpt-5.4") == 2, "GPT-5.4 Fast credit multiplier mismatch")
         let cachedUsage = TokenUsagePayload(inputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1_000_000)
-        try expect(TokenPricingCatalog.builtIn.estimateCacheSavings(for: "gpt-5.6-sol", usage: cachedUsage) == Decimal(string: "3.6"), "cache savings mismatch")
+        try expect(TokenPricingCatalog.builtIn.estimateCacheSavings(for: "gpt-5.6-sol", usage: cachedUsage) == Decimal(string: "4.5"), "cache savings mismatch")
         try expect(TokenPricingCatalog.builtIn.displayModelName(for: "gpt-5.6-terra-2026") == "GPT-5.6 Terra", "GPT-5.6 Terra prefix pricing missing")
         let terraCost = try unwrap(TokenPricingCatalog.builtIn.estimateCost(for: "gpt-5.6-terra", usage: usage), "GPT-5.6 Terra pricing missing")
         try expect(terraCost.total == 14, "GPT-5.6 Terra pricing mismatch")
@@ -119,8 +120,43 @@ struct SelfTestRunner {
         try expect(UIFormatters.compactTokenString(2_106_400_000) == "2.1B", "billion token formatting mismatch")
     }
 
+    private func testAstraAndSolHistory() throws {
+        let catalog = TokenPricingCatalog.builtIn
+        let cutoff = try unwrap(Formatters.parseISO8601("2027-03-01T08:00:00Z"), "missing Ultrafast cutoff")
+        let usage = TokenUsagePayload(inputTokens: 200_000, cachedInputTokens: 100_000, outputTokens: 10_000, reasoningOutputTokens: 0, totalTokens: 210_000)
+        let long = TokenUsagePayload(inputTokens: 300_000, cachedInputTokens: 100_000, outputTokens: 10_000, reasoningOutputTokens: 0, totalTokens: 310_000)
+        let rates = [("gpt-6.3-astra", "1.24", "7.76"), ("gpt-6.2-astra", "1.24", "7.76"), ("gpt-6.2-sol", "0.31", "1.94")]
+        for (model, standard, longFast) in rates {
+            try expect(catalog.estimateCost(for: model, usage: usage)?.total == Decimal(string: standard), "Standard pricing mismatch: \(model)")
+            try expect(catalog.estimateCost(for: model + "-2026-12-10", usage: long, serviceTier: "priority", isLongContext: true)?.total == Decimal(string: longFast), "Long Fast pricing mismatch: \(model)")
+            try expect(!catalog.chargesLongContextPremium(for: model, inputTokens: 272_000) && catalog.chargesLongContextPremium(for: model, inputTokens: 272_001), "Long context boundary mismatch: \(model)")
+        }
+        let buckets = [
+            TokenUsageBucket(startedAt: cutoff.addingTimeInterval(-900), model: "gpt-6.2-sol", serviceTier: "ultrafast", usage: usage),
+            TokenUsageBucket(startedAt: cutoff, model: "gpt-6.2-sol", serviceTier: "ultrafast", usage: usage)
+        ]
+        let daily = UsageHistoryAnalytics.dailyUsage(from: buckets, days: 2, now: cutoff, catalog: catalog)
+        try expect(UsageHistoryAnalytics.modelTotals(from: daily).first?.cost == 2.79, "Ultrafast must change from 3× to 6× at midnight Pacific")
+        try expect(daily.reduce(Decimal(0)) { $0 + $1.cacheSavings } == 1.71, "Ultrafast savings must use each request's rate")
+        try expect(catalog.estimateCost(for: "gpt-6.2-astra", usage: usage, serviceTier: "ultrafast", at: cutoff)?.total == 7.44, "Astra 6.2 Ultrafast mismatch")
+        try expect(catalog.estimateCost(for: "gpt-6.3-astra", usage: usage, serviceTier: "ultrafast") == nil, "Astra 6.3 has no Ultrafast tier")
+
+        var report = TokenUsageReport.empty
+        let models = ["gpt-6.3-astra", "gpt-6.3-astra-2026-12-10", "gpt-6.2-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-unpriced"]
+        report.history = TokenUsageHistory(buckets: buckets + models.map {
+            TokenUsageBucket(startedAt: cutoff, model: $0, serviceTier: $0 == "gpt-6.3-astra" ? "ultrafast" : "fast", usage: usage)
+        })
+        guard case let .ready(summary) = HistoryContent.make(inputs: HistoryInputs(codex: report), provider: .codex, range: .week, now: cutoff, catalog: catalog) else {
+            throw CodexUsageError.invalidResponse("missing model history")
+        }
+        let astra = try unwrap(summary.models.first { $0.name == "GPT-6.3 Astra" }, "missing Astra row")
+        try expect(astra.tokens == 420_000 && astra.cost == 2.48 && astra.hasUnpricedUsage, "combine dated models without hiding the priced portion")
+        try expect(summary.models.count == 7 && summary.models.last?.cost == nil, "history should include every model, even unpriced ones")
+    }
+
     private func testTokenUsageHistory() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -165,10 +201,10 @@ struct SelfTestRunner {
         try Data(ancientLog.utf8).write(to: root.appendingPathComponent("ancient.jsonl"))
 
         let indexStore = InMemoryTokenUsageIndexStore()
-        let source = CodexTokenUsageSource(sessionsRootURL: root, indexStore: indexStore)
+        let source = CodexTokenUsageSource(sessionsRootURL: root, pricingCatalog: .builtIn, indexStore: indexStore)
         let report = try source.usageReport()
         let buckets = try unwrap(report.history?.buckets, "token history missing")
-        let daily = UsageHistoryAnalytics.dailyUsage(from: buckets, days: 2)
+        let daily = UsageHistoryAnalytics.dailyUsage(from: buckets, days: 2, catalog: .builtIn)
         let modelSummaries = UsageHistoryAnalytics.modelTotals(from: daily)
         let totals = Dictionary(uniqueKeysWithValues: modelSummaries.map { ($0.model, $0.usage.totalTokens) })
 
@@ -213,7 +249,7 @@ struct SelfTestRunner {
         let active = sessions.appendingPathComponent("rollout.jsonl")
         try Data(log.utf8).write(to: active)
         let index = InMemoryTokenUsageIndexStore()
-        let source = CodexTokenUsageSource(sessionsRootURL: sessions, indexStore: index)
+        let source = CodexTokenUsageSource(sessionsRootURL: sessions, pricingCatalog: .builtIn, indexStore: index)
         let before = try source.usageReport()
         try expect(before.week.totalTokens == 310_000, "long request should be recorded once")
         try expect(before.week.estimatedCostUSD == Decimal(string: "1.07"), "cache writes must use their own long-context API rate")
@@ -224,7 +260,7 @@ struct SelfTestRunner {
         let delta = parsed.delta(since: .zero)
         try expect(delta?.cacheWriteInputTokens == 100_000, "cumulative-only rows must preserve cache writes")
         try expect(TokenPricingCatalog.builtIn.estimateCacheSavings(for: "gpt-6.1-sol", usage: parsed, isLongContext: true) == Decimal(string: "0.28"), "cache savings must subtract the write premium")
-        let daily = UsageHistoryAnalytics.dailyUsage(from: before.history!.buckets, days: 2)
+        let daily = UsageHistoryAnalytics.dailyUsage(from: before.history!.buckets, days: 2, catalog: .builtIn)
         try expect(UsageHistoryAnalytics.modelTotals(from: daily).first?.cost == before.week.estimatedCostUSD, "history should use long-context prices")
         try FileManager.default.moveItem(at: active, to: archived.appendingPathComponent("rollout.jsonl"))
         let after = try source.usageReport()
@@ -603,7 +639,7 @@ struct SelfTestRunner {
         }
         try expect(catalog.estimateCost(for: "claude-sonnet-4-6-latest", usage: paired) == nil, "aliases should stay unpriced")
         try expect(catalog.estimateCost(for: "claude-3-5-haiku-20241022", usage: paired) == nil, "legacy ids should stay unpriced")
-        try expect(catalog.estimateCost(for: "gpt-5.6-sol", usage: paired, inferenceGeo: "us")?.total == 24, "OpenAI prices should ignore US inference")
+        try expect(catalog.estimateCost(for: "gpt-5.6-sol", usage: paired, inferenceGeo: "us")?.total == 35, "OpenAI prices should ignore US inference")
         for model in ["claude-fable-5-2", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"] {
             let standardCost = try unwrap(catalog.estimateCost(for: model, usage: paired), "Claude price missing: \(model)")
             try expect(catalog.estimateCost(for: model, usage: paired, serviceTier: "fast")?.total == standardCost.total * 2, "Claude Fast mismatch: \(model)")
@@ -727,7 +763,7 @@ struct SelfTestRunner {
         try Data(line(id: "m-stream", request: "r-stream", model: "claude-sonnet-4-6", at: stamp(2, hours: 2), input: 100, output: 5).utf8)
             .write(to: project.appendingPathComponent("aaa-partial.jsonl"))
         let indexStore = InMemoryTokenUsageIndexStore()
-        let source = ClaudeCodeTokenUsageSource(projectsRootURL: root, indexStore: indexStore)
+        let source = ClaudeCodeTokenUsageSource(projectsRootURL: root, pricingCatalog: catalog, indexStore: indexStore)
         let report = try source.usageReport()
         let buckets = try unwrap(report.history?.buckets, "Claude history missing")
         let cache = 3_000_000
@@ -768,7 +804,7 @@ struct SelfTestRunner {
         try expect(catalog.estimateCost(for: usBucket.model, usage: usBucket.usage, inferenceGeo: usBucket.inferenceGeo)?.total == Decimal(string: "5.5"), "parsed US price mismatch")
         var weekCost = Decimal(0)
         for bucket in buckets where bucket.startedAt >= Date().addingTimeInterval(-7 * 24 * 60 * 60) {
-            weekCost += catalog.estimateCost(for: bucket.model, usage: bucket.usage, serviceTier: bucket.serviceTier, isLongContext: bucket.isLongContext == true, inferenceGeo: bucket.inferenceGeo)?.total ?? 0
+            weekCost += catalog.estimateCost(for: bucket)?.total ?? 0
         }
         try expect(report.week.estimatedCostUSD == weekCost, "window cost should match per-request prices")
         try expect(indexStore.saveCount == 1, "Claude session index should be saved after parsing")
@@ -818,6 +854,13 @@ struct SelfTestRunner {
         try expect(catalog.estimateCost(for: "claude-fable-9", usage: paired, inferenceGeo: "us")?.total == 48, "new models skip the US premium")
         try expect(catalog.displayModelName(for: "claude-opus-4-5-20251101") == "Claude Opus 4.5", "dated feed ids keep built-in rules")
         try expect(TokenPricingCatalog.builtIn.estimateCost(for: "claude-fable-9", usage: paired) == nil, "built-in table stays untouched")
+
+        let memo = UnchangedScanMemo()
+        var report = TokenUsageReport.empty
+        report.generatedAt = Date()
+        memo.remember(report, for: [], catalog: .builtIn)
+        try expect(memo.report(for: [], catalog: .builtIn, now: Date()) == report, "unchanged prices should reuse the report")
+        try expect(memo.report(for: [], catalog: catalog, now: Date()) == nil, "new prices must invalidate totals even when logs are unchanged")
     }
 
     private func testLegacyClaudeBackfill() throws {
@@ -832,15 +875,15 @@ struct SelfTestRunner {
         try Data(stats.utf8).write(to: url)
         var report = TokenUsageReport.empty
         report.history = TokenUsageHistory(buckets: [])
-        let filled = ClaudeLegacyUsage.backfill(report, from: url)
+        let filled = ClaudeLegacyUsage.backfill(report, from: url, catalog: .builtIn)
         try expect(filled.allTime.totalTokens == 3_001_000 && filled.allTime.estimatedCostUSD == Decimal(string: "7.065"), "legacy counts and 5m cache math mismatch")
         try expect(filled.legacyStats != nil && filled.week == .empty && filled.month == .empty, "legacy backfill must be labeled and only affect all-time")
-        try expect(ClaudeLegacyUsage.backfill(filled, from: url) == filled, "legacy backfill must be idempotent")
+        try expect(ClaudeLegacyUsage.backfill(filled, from: url, catalog: .builtIn) == filled, "legacy backfill must be idempotent")
         report.history = TokenUsageHistory(buckets: [TokenUsageBucket(startedAt: oldDate, model: "claude-sonnet-4-6", usage: .zero)])
-        try expect(ClaudeLegacyUsage.backfill(report, from: url) == report, "overlapping stats must not double count")
+        try expect(ClaudeLegacyUsage.backfill(report, from: url, catalog: .builtIn) == report, "overlapping stats must not double count")
         try Data(stats.replacingOccurrences(of: formatter.string(from: oldDate), with: formatter.string(from: Date())).utf8).write(to: url)
         report.history = TokenUsageHistory(buckets: [])
-        try expect(ClaudeLegacyUsage.backfill(report, from: url) == report, "recent aggregates cannot produce exact rolling windows")
+        try expect(ClaudeLegacyUsage.backfill(report, from: url, catalog: .builtIn) == report, "recent aggregates cannot produce exact rolling windows")
     }
 
     private func testUsageComparisons() throws {
@@ -927,7 +970,7 @@ struct SelfTestRunner {
             calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now))!
                 .addingTimeInterval(10 * 60 * 60)
         }
-        // Sol: $4 input + $20 output per request, with reasoning already inside output.
+        // Sol: $5 input + $30 output per request, with reasoning already inside output.
         let heavy = TokenUsagePayload(
             inputTokens: 1_000_000,
             cachedInputTokens: 0,
@@ -958,7 +1001,8 @@ struct SelfTestRunner {
             planType: .plus,
             allowance: allowance,
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            catalog: .builtIn
         )
 
         // Plus $20 × 7/30; three million-token Sol requests plus Luna.
@@ -966,17 +1010,17 @@ struct SelfTestRunner {
             TokenPricingCatalog.builtIn.estimateCost(for: "gpt-5.6-luna", usage: light)?.total,
             "luna cost missing"
         )
-        let expectedSpend = Decimal(72) + lunaCost
+        let expectedSpend = Decimal(105) + lunaCost
         try expect(value.listPriceUSD == 20, "subscription value should use Plus list price")
         try expect(value.proratedSeatCost == Decimal(20) * Decimal(7) / Decimal(30), "prorated seat cost mismatch")
         try expect(value.apiEquivalentSpend == expectedSpend, "API-equivalent spend mismatch")
         try expect(value.openMarketMultiple.map { abs($0 - NSDecimalNumber(decimal: expectedSpend / value.proratedSeatCost!).doubleValue) < 0.001 } == true, "open-market multiple mismatch")
         try expect(value.breakEvenDayIndex == 1, "heavy day-1 spend should break even immediately")
         try expect(value.cacheRebate > 0, "cached luna usage should produce a cache rebate")
-        try expect(value.reasoningTaxUSD == 15, "reasoning must use each model's output rate, without blending in Luna prices")
+        try expect(value.reasoningTaxUSD == 22.5, "reasoning must use each model's output rate, without blending in Luna prices")
         try expect(value.creditModeSharePercent == 98, "credit-mode share mismatch")
         try expect(value.dollarsPerAllowancePoint != nil, "allowance dollar yield should use tokens/pt")
-        try expect(value.topModelsByValue.first?.model == "gpt-5.6-sol", "top value model should be Sol")
+        try expect(value.models.first { $0.model == "gpt-5.6-sol" }?.cost == 105, "Sol model total mismatch")
 
         let unpricedPlan = UsageHistoryAnalytics.subscriptionValue(
             from: buckets,
@@ -984,7 +1028,8 @@ struct SelfTestRunner {
             planType: .unknown,
             allowance: AllowanceYieldComparison(current: nil, previous: nil),
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            catalog: .builtIn
         )
         try expect(unpricedPlan.openMarketMultiple == nil, "unknown plan should hide ROI multiple")
         try expect(unpricedPlan.breakEvenDayIndex == nil, "unknown plan should not report break-even")

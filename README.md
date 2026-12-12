@@ -34,7 +34,7 @@ The menu uses SwiftUI in a native popover, and the history window uses Swift Cha
 - **Views:** Top tabs for each service's weekly usage, plus an All view combining every service.
 - **Menu-bar icon:** Your chosen primary service, with other services optional.
 - **Pace mark:** A marker on weekly bars. Staying below it means you can burn faster before the reset.
-- **Token history:** Daily and hourly counts by model, including retained archived Codex sessions and Claude subagent logs.
+- **Token history:** Scroll through every model's token count and estimated cost, including GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol. History includes archived Codex sessions and Claude subagent logs.
 - **Cost estimates:** Codex, Claude Code, Antigravity, or combined history with API-equivalent estimates for the last 7 days, 30 days, and all retained logs.
 
 Usage refreshes every five minutes. Use the refresh button at the top right of the menu to update immediately.

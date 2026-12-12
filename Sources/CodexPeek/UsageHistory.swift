@@ -165,6 +165,7 @@ struct SubscriptionModelValue: Equatable {
     let model: String
     let usage: TokenUsagePayload
     let cost: Decimal?
+    let hasUnpricedUsage: Bool
 }
 
 struct SubscriptionValueReport {
@@ -183,7 +184,7 @@ struct SubscriptionValueReport {
     let generationCostUSD: Decimal
     let creditModeSharePercent: Int?
     let hasUnpricedUsage: Bool
-    let topModelsByValue: [SubscriptionModelValue]
+    let models: [SubscriptionModelValue]
     let daily: [DailyTokenUsage]
 }
 
@@ -204,7 +205,8 @@ enum UsageHistoryAnalytics {
         from buckets: [TokenUsageBucket],
         days: Int,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        catalog: TokenPricingCatalog = .standard
     ) -> [DailyTokenUsage] {
         let today = calendar.startOfDay(for: now)
         let firstDay = calendar.date(byAdding: .day, value: 1 - days, to: today) ?? today
@@ -215,32 +217,27 @@ enum UsageHistoryAnalytics {
         var priorityTokens: [Date: [String: Int]] = [:]
         var fastTokens: [Date: [String: Int]] = [:]
 
-        let catalog = TokenPricingCatalog.standard
         for bucket in buckets where bucket.startedAt >= firstDay && bucket.startedAt <= now {
             let day = calendar.startOfDay(for: bucket.startedAt)
-            totals[day, default: [:]][bucket.model, default: .zero].add(bucket.usage)
-            if let cost = catalog.estimateCost(
-                for: bucket.model,
-                usage: bucket.usage,
-                serviceTier: bucket.serviceTier,
-                isLongContext: bucket.isLongContext == true,
-                inferenceGeo: bucket.inferenceGeo
-            ) {
-                costs[day, default: [:]][bucket.model, default: 0] += cost.total
+            let model = catalog.modelID(for: bucket.model)
+            totals[day, default: [:]][model, default: .zero].add(bucket.usage)
+            if let cost = catalog.estimateCost(for: bucket) {
+                costs[day, default: [:]][model, default: 0] += cost.total
             } else {
-                unpriced[day, default: []].insert(bucket.model)
+                unpriced[day, default: []].insert(model)
             }
             savings[day, default: 0] += catalog.estimateCacheSavings(
                 for: bucket.model,
                 usage: bucket.usage,
                 serviceTier: bucket.serviceTier,
                 isLongContext: bucket.isLongContext == true,
-                inferenceGeo: bucket.inferenceGeo
+                inferenceGeo: bucket.inferenceGeo,
+                at: bucket.startedAt
             ) ?? 0
             if TokenPricingCatalog.isFastTier(bucket.serviceTier) {
-                priorityTokens[day, default: [:]][bucket.model, default: 0] += bucket.usage.totalTokens
+                priorityTokens[day, default: [:]][model, default: 0] += bucket.usage.totalTokens
                 if bucket.usesChatGPTCredits == true {
-                    fastTokens[day, default: [:]][bucket.model, default: 0] += bucket.usage.totalTokens
+                    fastTokens[day, default: [:]][model, default: 0] += bucket.usage.totalTokens
                 }
             }
         }
@@ -367,7 +364,7 @@ enum UsageHistoryAnalytics {
         )
     }
 
-    static func modelTotals(from days: [DailyTokenUsage]) -> [(model: String, usage: TokenUsagePayload, cost: Decimal?)] {
+    static func modelTotals(from days: [DailyTokenUsage]) -> [SubscriptionModelValue] {
         var totals: [String: TokenUsagePayload] = [:]
         var costs: [String: Decimal] = [:]
         var unpriced = Set<String>()
@@ -381,7 +378,7 @@ enum UsageHistoryAnalytics {
             unpriced.formUnion(day.unpricedModels)
         }
         return totals.map { model, usage in
-            (model, usage, unpriced.contains(model) ? nil : costs[model])
+            SubscriptionModelValue(model: model, usage: usage, cost: costs[model], hasUnpricedUsage: unpriced.contains(model))
         }.sorted { $0.usage.totalTokens > $1.usage.totalTokens }
     }
 
@@ -438,9 +435,10 @@ enum UsageHistoryAnalytics {
         planType: CodexPlanType,
         allowance: AllowanceYieldComparison,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        catalog: TokenPricingCatalog = .standard
     ) -> SubscriptionValueReport {
-        let daily = dailyUsage(from: buckets, days: days, now: now, calendar: calendar)
+        let daily = dailyUsage(from: buckets, days: days, now: now, calendar: calendar, catalog: catalog)
         let today = calendar.startOfDay(for: now)
         let firstDay = calendar.date(byAdding: .day, value: 1 - days, to: today) ?? today
 
@@ -464,18 +462,11 @@ enum UsageHistoryAnalytics {
             }
         }
 
-        let catalog = TokenPricingCatalog.standard
         for bucket in buckets where bucket.startedAt >= firstDay && bucket.startedAt <= now {
             if bucket.usesChatGPTCredits == true {
                 creditTokens += bucket.usage.totalTokens
             }
-            if let cost = catalog.estimateCost(
-                for: bucket.model,
-                usage: bucket.usage,
-                serviceTier: bucket.serviceTier,
-                isLongContext: bucket.isLongContext == true,
-                inferenceGeo: bucket.inferenceGeo
-            ) {
+            if let cost = catalog.estimateCost(for: bucket) {
                 contextCost += cost.uncachedInput + cost.cachedInput
                 generationCost += cost.output
                 if bucket.usage.outputTokens > 0 {
@@ -525,16 +516,6 @@ enum UsageHistoryAnalytics {
             ? Int((Double(creditTokens) / Double(totalTokens) * 100).rounded())
             : nil
 
-        let topModels = modelTotals(from: daily)
-            .sorted { lhs, rhs in
-                let left = lhs.cost ?? -1
-                let right = rhs.cost ?? -1
-                if left != right { return left > right }
-                return lhs.usage.totalTokens > rhs.usage.totalTokens
-            }
-            .prefix(3)
-            .map { SubscriptionModelValue(model: $0.model, usage: $0.usage, cost: $0.cost) }
-
         return SubscriptionValueReport(
             days: days,
             planType: planType,
@@ -551,7 +532,7 @@ enum UsageHistoryAnalytics {
             generationCostUSD: generationCost,
             creditModeSharePercent: creditShare,
             hasUnpricedUsage: hasUnpriced,
-            topModelsByValue: Array(topModels),
+            models: modelTotals(from: daily),
             daily: daily
         )
     }

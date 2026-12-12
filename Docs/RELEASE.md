@@ -1,5 +1,11 @@
 # Release Notes
 
+## 1.0.18
+
+- Add built-in rates for GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol, including Fast, long context and the GPT-6.2 Ultrafast promotion. Update GPT-5.6 Sol and Daybreak Blue rates.
+- Scroll through every model in Usage History, see token counts next to costs and spot partial estimates. Dated snapshots now share one row with their base model.
+- Recalculate estimates when the daily price feed changes, even if no logs changed.
+
 ## 1.0.17
 
 - Show your Claude plan (for example Pro or Max 5x) as Claude Code's badge, read from Claude Code's saved profile.

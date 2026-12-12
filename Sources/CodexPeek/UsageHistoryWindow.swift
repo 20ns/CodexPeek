@@ -233,10 +233,12 @@ struct HistoryDay: Identifiable {
 }
 
 struct HistoryModelRow: Identifiable {
+    let id: String
     let name: String
     let source: HistorySource
+    let tokens: Int
     let cost: Double?
-    var id: String { source.name + name }
+    let hasUnpricedUsage: Bool
 }
 
 struct HistorySeat {
@@ -264,6 +266,7 @@ struct HistorySummary {
     var reasoning = 0.0
     var models: [HistoryModelRow] = []
     var hasUnpriced = false
+    var onlyUnpriced: Bool { hasUnpriced && spend == 0 }
     var hasLegacyStats = false
     var creditShare: Int?
     var seat: HistorySeat?
@@ -282,7 +285,8 @@ enum HistoryContent {
         inputs: HistoryInputs,
         provider: UsageHistorySessionState.Provider,
         range: UsageHistorySessionState.RangeFilter,
-        now: Date = Date()
+        now: Date = Date(),
+        catalog: TokenPricingCatalog = .standard
     ) -> HistoryContent {
         // A missing report is simply unavailable; Combined merges whatever is loaded.
         let loaded = provider.sources.compactMap { source in
@@ -309,7 +313,8 @@ enum HistoryContent {
                 days: dayCount,
                 planType: seatView ? inputs.planType : .unknown,
                 allowance: allowance,
-                now: now
+                now: now,
+                catalog: catalog
             ))
         }
 
@@ -347,13 +352,14 @@ enum HistoryContent {
                 }
                 if let top = usage.byModel.max(by: { $0.value.totalTokens < $1.value.totalTokens }),
                    top.value.totalTokens > summary.days[index].topModelTokens {
-                    summary.days[index].topModel = TokenPricingCatalog.standard.displayModelName(for: top.key)
+                    summary.days[index].topModel = catalog.displayModelName(for: top.key)
                     summary.days[index].topModelTokens = top.value.totalTokens
                 }
             }
 
-            models += UsageHistoryAnalytics.modelTotals(from: report.daily).map {
-                HistoryModelRow(name: TokenPricingCatalog.standard.displayModelName(for: $0.model), source: source, cost: $0.cost?.double)
+            models += report.models.map {
+                HistoryModelRow(id: source.name + "/" + $0.model, name: catalog.displayModelName(for: $0.model),
+                                source: source, tokens: $0.usage.totalTokens, cost: $0.cost?.double, hasUnpricedUsage: $0.hasUnpricedUsage)
             }
             if seatView {
                 summary.creditShare = report.creditModeSharePercent
@@ -373,7 +379,11 @@ enum HistoryContent {
 
         summary.tokens = summary.days.reduce(0) { $0 + $1.tokens }
         summary.reasoning = min(reasoning.double, summary.output)
-        summary.models = models.sorted { ($0.cost ?? -1) > ($1.cost ?? -1) }.prefix(5).map { $0 }
+        summary.models = models.sorted {
+            if $0.cost != $1.cost { return ($0.cost ?? -1) > ($1.cost ?? -1) }
+            if $0.tokens != $1.tokens { return $0.tokens > $1.tokens }
+            return $0.id < $1.id
+        }
         return .ready(summary)
     }
 }
@@ -498,7 +508,7 @@ private struct HeaderBar: View {
     @ObservedObject var state: UsageHistorySessionState
     var onRefresh: (() -> Void)?
 
-    private var subtitle: String {
+    private func subtitle(includeTime: Bool = true) -> String {
         guard case .ready(let summary) = state.content else { return "" }
         var parts: [String] = []
         if state.provider == .codex, let seat = summary.seat {
@@ -511,7 +521,7 @@ private struct HeaderBar: View {
                 parts.append(summary.sources.map(\.name).joined(separator: " + ") + " only")
             }
         }
-        if let updatedAt = summary.updatedAt {
+        if let updatedAt = summary.updatedAt, includeTime || parts.isEmpty {
             parts.append("Updated \(UIFormatters.usageUpdatedString(from: updatedAt))")
         }
         return parts.joined(separator: " · ")
@@ -522,11 +532,15 @@ private struct HeaderBar: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Usage History")
                     .font(.system(size: 14, weight: .semibold))
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                if !subtitle().isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        Text(subtitle())
+                        Text(subtitle(includeTime: false))
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(subtitle())
                 }
             }
             .padding(.leading, 76)
@@ -633,14 +647,14 @@ private struct HeroCard: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Text(Fmt.money(summary.spend))
+                Text(summary.onlyUnpriced ? "Unpriced" : Fmt.money(summary.spend))
                     .font(.system(size: compact ? 48 : 58, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 context
             }
-            .frame(minWidth: 340, alignment: .leading)
+            .frame(minWidth: 340, maxWidth: summary.seat == nil ? nil : 340, alignment: .leading)
             .layoutPriority(1)
 
             HStack(alignment: .top, spacing: 0) {
@@ -655,12 +669,17 @@ private struct HeroCard: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, compact ? 16 : 20)
+        .fixedSize(horizontal: false, vertical: true)
         .glassPanel(radius: 20)
     }
 
     @ViewBuilder
     private var context: some View {
-        if let seat = summary.seat {
+        if summary.onlyUnpriced {
+            Text("No API rates for these models or tiers")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        } else if let seat = summary.seat {
             VStack(spacing: 8) {
                 CompareRow(label: "Seat, prorated", amount: seat.prorated, scale: scale, color: .secondary.opacity(0.55))
                 CompareRow(label: "Usage at API rates", amount: summary.spend, scale: scale, color: provider.tint)
@@ -693,6 +712,9 @@ private struct HeroCard: View {
     }
 
     private var stats: [Stat] {
+        if summary.onlyUnpriced {
+            return [Stat(title: "Tokens", value: UIFormatters.compactTokenString(summary.tokens), detail: "input, output and cache")]
+        }
         var result: [Stat] = []
         if let seat = summary.seat {
             if let index = seat.breakEvenIndex {
@@ -795,7 +817,7 @@ private struct ChartCard: View {
     let compact: Bool
 
     private var seatPerDay: Double? { summary.seat.map { $0.price / 30 } }
-    private var hasActivity: Bool { summary.days.contains { $0.cost > 0 || $0.tokens > 0 } }
+    private var hasActivity: Bool { summary.spend > 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -805,13 +827,13 @@ private struct ChartCard: View {
                     Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 12)
-                legend
+                if hasActivity { legend }
             }
             Group {
                 if hasActivity {
                     CostChart(days: summary.days, sources: summary.sources, seatPerDay: seatPerDay, rangeTotal: summary.spend)
                 } else {
-                    Text("No activity in this range")
+                    Text(summary.onlyUnpriced ? "No priced activity in this range" : "No activity in this range")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -850,7 +872,7 @@ private struct ChartCard: View {
                     Capsule().fill(Color.primary.opacity(0.45)).frame(width: 14, height: 2)
                     Text("Seat cost per day")
                 }
-            } else if hasActivity, summary.spend > 0 {
+            } else if hasActivity {
                 HStack(spacing: 5) {
                     Rectangle()
                         .fill(Color.clear)
@@ -1172,40 +1194,60 @@ private struct ModelCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 12) {
-            Text("By model").font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 6) {
+                Text("By model").font(.system(size: 14, weight: .semibold))
+                if !summary.models.isEmpty {
+                    Text("(\(summary.models.count))").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("Share of estimated cost").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
             if summary.models.isEmpty {
                 Text("No activity in this range")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(summary.models.prefix(compact ? 3 : 5)) { row in
-                    let share = row.cost.map { summary.spend > 0 ? $0 / summary.spend : 0 }
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 10) {
-                            Text(row.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 12)
-                            Text(row.cost.map(Fmt.money) ?? "Unpriced")
-                                .font(.system(size: 13))
-                                .monospacedDigit()
-                            Text(Fmt.share(share))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .frame(width: 38, alignment: .trailing)
-                        }
-                        Meter(fraction: share ?? 0, color: row.source.color)
+                ScrollView {
+                    VStack(spacing: compact ? 8 : 12) {
+                        ForEach(summary.models) { row in modelRow(row) }
                     }
-                    .accessibilityElement(children: .combine)
                 }
+                .frame(maxHeight: compact ? 128 : 178)
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, compact ? 14 : 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel()
+    }
+
+    private func modelRow(_ row: HistoryModelRow) -> some View {
+        let share = row.cost.map { summary.spend > 0 ? $0 / summary.spend : 0 }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Text(row.name)
+                    .fontWeight(.medium)
+                    .truncationMode(.middle)
+                    .accessibilityLabel("\(row.source.name), \(row.name)")
+                Spacer(minLength: 0)
+                Text("\(UIFormatters.compactTokenString(row.tokens)) tokens")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Text(row.cost.map { (row.hasUnpricedUsage ? "≥" : "") + Fmt.money($0) } ?? "Unpriced")
+                    .frame(minWidth: 68, alignment: .trailing)
+                Text(Fmt.share(share))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 38, alignment: .trailing)
+            }
+            .font(.system(size: 13))
+            .monospacedDigit()
+            .lineLimit(1)
+            Meter(fraction: share ?? 0, color: row.source.color)
+        }
+        .accessibilityElement(children: .combine)
+        .help("\(row.source.name) · \(row.name) · \(row.tokens.formatted()) tokens")
     }
 }
 
@@ -1321,7 +1363,7 @@ private struct CompositionCard: View {
                     }
                 }
             } else {
-                Text("No activity in this range")
+                Text(summary.onlyUnpriced ? "Cost breakdown unavailable for unpriced usage" : "No activity in this range")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
@@ -1381,10 +1423,10 @@ private struct Footer: View {
     }
 
     private var note: String {
-        if summary.hasLegacyStats {
-            return "Estimated at API list prices, not what you were charged. Charts use detailed logs; menu all-time totals also include older stats."
-        }
-        return "Estimated at API list prices, not what you were charged." + (summary.hasUnpriced ? " Unpriced models are excluded." : "")
+        var note = "Estimates use API list prices."
+        if summary.hasUnpriced { note += " Costs exclude unpriced usage. ≥ marks partial estimates." }
+        if summary.hasLegacyStats { note += " All-time menu totals include older stats." }
+        return note
     }
 }
 

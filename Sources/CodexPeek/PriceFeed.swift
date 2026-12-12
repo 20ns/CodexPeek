@@ -27,18 +27,23 @@ enum PriceFeed {
 
     static var current: TokenPricingCatalog { state.withLock { $0.catalog } }
 
-    /// Fetches at most once per `maxAge`; keeps the last good prices on any failure.
-    static func refreshIfStale(now: Date = Date()) async {
-        if let fetchedAt = state.withLock({ $0.fetchedAt }), (0..<maxAge).contains(now.timeIntervalSince(fetchedAt)) { return }
+    /// Returns true only when the effective prices change. Failures keep the last good prices.
+    static func refreshIfStale(now: Date = Date()) async -> Bool {
+        if let fetchedAt = state.withLock({ $0.fetchedAt }), (0..<maxAge).contains(now.timeIntervalSince(fetchedAt)) { return false }
         var request = URLRequest(url: sourceURL, timeoutInterval: 30)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let rates = parse(data), !rates.isEmpty else { return }
+              let rates = parse(data), !rates.isEmpty else { return false }
         let catalog = TokenPricingCatalog.builtIn.overlaid(rates)
-        state.withLock { $0 = (catalog, now) }
+        let changed = state.withLock { state in
+            let changed = state.catalog != catalog
+            state = (catalog, now)
+            return changed
+        }
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(Snapshot(fetchedAt: now, rates: rates)).write(to: cacheURL, options: .atomic)
+        return changed
     }
 
     /// Keeps first-party Anthropic, OpenAI, and Google Gemini chat models with sane per-token prices.

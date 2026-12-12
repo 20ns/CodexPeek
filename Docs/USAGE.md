@@ -80,11 +80,11 @@ History uses retained local logs. Codex scans include active and archived sessio
 
 Menu estimates use rolling 7-day and 30-day periods. Charts group usage by calendar day, so their totals can differ from the menu.
 
-Dollar amounts use the model prices in the app. They estimate API-equivalent value, not subscription charges or actual invoices. Models without a known price keep their token counts but contribute no dollar estimate.
+Dollar amounts estimate API-equivalent value. Your subscription charges can differ. In Usage History, scroll through **By model** to see each model's token count and share of estimated cost. Dated snapshots count toward the base model. Unpriced requests still count toward tokens. A **≥** marks an estimate that covers only part of a model's usage.
 
-For the upstream rates, see [OpenAI API pricing](https://developers.openai.com/api/docs/pricing) and [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing). CodexPeek's price catalog needs an app update when rates change.
+CodexPeek checks [LiteLLM's public price list](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) daily for base rates. It keeps the last successful download and includes offline prices. When rates change, the app recalculates estimates for retained history. New speed tiers and long-context rules require an app update. See [OpenAI API pricing](https://developers.openai.com/api/docs/pricing) and [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing) for the published rates.
 
-Codex estimates account for cached input, cache writes, Fast and Ultrafast rates, and long-context rates where the app has a matching price. Cache writes use their own input rate, and reasoning tokens are already included in output tokens. Unknown processing tiers keep their token counts without a dollar estimate. The price catalog was checked against OpenAI's published rates on October 9, 2026.
+Codex estimates account for cached input, cache writes, speed tiers and long context where rates are available. Reasoning tokens are already included in output. GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol support Fast pricing and apply long-context rates above 272,000 input tokens per request. For GPT-6.2 Astra and Sol, Ultrafast costs 3× Standard through February 28, 2027 and 6× starting March 1, Pacific time. CodexPeek uses the request date for this change. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) has no Ultrafast rate.
 
 Claude estimates separate regular input, output, cache reads, 5-minute cache writes, and 1-hour cache writes. Structured cache durations are not counted again in the aggregate. Older logs without a cache duration use the 5-minute write rate.
 

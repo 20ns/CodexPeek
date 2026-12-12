@@ -43,11 +43,12 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
     }
 
     func usageReport() throws -> TokenUsageReport {
+        let catalog = pricingCatalog
         let now = Date()
         let weekCutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
         let last30DaysCutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
         let files = try sessionLogFiles()
-        if let reused = memo.report(for: files, now: now) { return reused }
+        if let reused = memo.report(for: files, catalog: catalog, now: now) { return reused }
         var index = (try? indexStore?.load()) ?? TokenUsageSessionIndex()
         let currentPaths = Set(files.map(\.path))
         var indexChanged = Set(index.sessions.keys) != currentPaths
@@ -76,9 +77,9 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             }
 
             allBuckets.append(contentsOf: session.buckets)
-            add(session.buckets, since: nil, to: &report.allTime, totalsByModel: &allTimeTotalsByModel)
-            add(session.buckets, since: last30DaysCutoff, to: &report.month, totalsByModel: &last30DaysTotalsByModel)
-            add(session.buckets, since: weekCutoff, to: &report.week, totalsByModel: &weeklyTotalsByModel)
+            add(session.buckets, since: nil, to: &report.allTime, totalsByModel: &allTimeTotalsByModel, catalog: catalog)
+            add(session.buckets, since: last30DaysCutoff, to: &report.month, totalsByModel: &last30DaysTotalsByModel, catalog: catalog)
+            add(session.buckets, since: weekCutoff, to: &report.week, totalsByModel: &weeklyTotalsByModel, catalog: catalog)
         }
 
         report.week.topModel = weeklyTotalsByModel.max { lhs, rhs in lhs.value < rhs.value }?.key
@@ -90,7 +91,7 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         if indexChanged {
             try? indexStore?.save(index)
         }
-        memo.remember(report, for: files)
+        memo.remember(report, for: files, catalog: catalog)
         return report
     }
 
@@ -124,9 +125,9 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         _ buckets: [TokenUsageBucket],
         since cutoff: Date?,
         to summary: inout TokenUsageSummary,
-        totalsByModel: inout [String: Int]
+        totalsByModel: inout [String: Int],
+        catalog: TokenPricingCatalog
     ) {
-        let pricingCatalog = pricingCatalog
         var selectedAny = false
         var priced = false
 
@@ -138,15 +139,9 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             summary.outputTokens += bucket.usage.outputTokens
             summary.reasoningOutputTokens += bucket.usage.reasoningOutputTokens
             summary.totalTokens += bucket.usage.totalTokens
-            totalsByModel[pricingCatalog.displayModelName(for: bucket.model), default: 0] += bucket.usage.totalTokens
+            totalsByModel[catalog.displayModelName(for: bucket.model), default: 0] += bucket.usage.totalTokens
 
-            guard let cost = pricingCatalog.estimateCost(
-                for: bucket.model,
-                usage: bucket.usage,
-                serviceTier: bucket.serviceTier,
-                isLongContext: bucket.isLongContext == true,
-                inferenceGeo: bucket.inferenceGeo
-            ) else { continue }
+            guard let cost = catalog.estimateCost(for: bucket) else { continue }
             summary.estimatedCostUSD += cost.total
             summary.uncachedInputCostUSD += cost.uncachedInput
             summary.cachedInputCostUSD += cost.cachedInput
@@ -331,8 +326,8 @@ final class TokenUsageReportCacheStore: TokenUsageReportStoring, @unchecked Send
     }
 }
 
-struct TokenPricingCatalog: Sendable {
-    struct Price: Sendable {
+struct TokenPricingCatalog: Sendable, Equatable {
+    struct Price: Sendable, Equatable {
         var inputPerMillion: Decimal
         var cachedInputPerMillion: Decimal
         var outputPerMillion: Decimal
@@ -341,6 +336,7 @@ struct TokenPricingCatalog: Sendable {
         var fastCreditMultiplier: Decimal? = nil
         var longContext: Bool = false
         var ultrafastMultiplier: Decimal? = nil
+        var halfPriceUltrafastUntil: Date? = nil
         var fastModeUnpriced: Bool = false
         var usDataResidency: Bool = false
         var longContextThreshold: Int? = nil
@@ -361,17 +357,22 @@ struct TokenPricingCatalog: Sendable {
     /// Built-in table overlaid with the latest price feed; see `PriceFeed`.
     static var standard: TokenPricingCatalog { PriceFeed.current }
 
+    private static let ultrafastPromoEnd = Formatters.parseISO8601("2027-03-01T00:00:00-08:00")!
+
     static let builtIn = TokenPricingCatalog(prices: [
+        "gpt-6.3-astra": Price(inputPerMillion: 8, cachedInputPerMillion: 0.4, outputPerMillion: 40, displayName: "GPT-6.3 Astra", priorityMultiplier: 2, fastCreditMultiplier: 2, longContext: true),
+        "gpt-6.2-astra": Price(inputPerMillion: 8, cachedInputPerMillion: 0.4, outputPerMillion: 40, displayName: "GPT-6.2 Astra", priorityMultiplier: 2, fastCreditMultiplier: 2, longContext: true, ultrafastMultiplier: 6, halfPriceUltrafastUntil: ultrafastPromoEnd),
+        "gpt-6.2-sol": Price(inputPerMillion: 2, cachedInputPerMillion: 0.1, outputPerMillion: 10, displayName: "GPT-6.2 Sol", priorityMultiplier: 2, fastCreditMultiplier: 2, longContext: true, ultrafastMultiplier: 6, halfPriceUltrafastUntil: ultrafastPromoEnd),
         "gpt-6.1-sol": Price(inputPerMillion: 2, cachedInputPerMillion: 0.1, outputPerMillion: 10, displayName: "GPT-6.1 Sol", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true, ultrafastMultiplier: 6),
         "gpt-6.1-terra": Price(inputPerMillion: 1, cachedInputPerMillion: 0.05, outputPerMillion: 5, displayName: "GPT-6.1 Terra", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-6-sol": Price(inputPerMillion: 2, cachedInputPerMillion: 0.2, outputPerMillion: 10, displayName: "GPT-6 Sol", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-6-luna": Price(inputPerMillion: 0.1, cachedInputPerMillion: 0.01, outputPerMillion: 0.5, displayName: "GPT-6 Luna", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-6-astra": Price(inputPerMillion: 10, cachedInputPerMillion: 1, outputPerMillion: 50, displayName: "GPT-6 Astra", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true, ultrafastMultiplier: 6),
-        "gpt-5.6-sol": Price(inputPerMillion: 4, cachedInputPerMillion: 0.4, outputPerMillion: 20, displayName: "GPT-5.6 Sol", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
+        "gpt-5.6-sol": Price(inputPerMillion: 5, cachedInputPerMillion: 0.5, outputPerMillion: 30, displayName: "GPT-5.6 Sol", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-5.6-terra": Price(inputPerMillion: 2, cachedInputPerMillion: 0.2, outputPerMillion: 12, displayName: "GPT-5.6 Terra", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-5.6-luna": Price(inputPerMillion: 0.2, cachedInputPerMillion: 0.02, outputPerMillion: 1.2, displayName: "GPT-5.6 Luna", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-5.6-cyber": Price(inputPerMillion: 12.5, cachedInputPerMillion: 1.25, outputPerMillion: 75, displayName: "GPT-5.6 Cyber", fastModeUnpriced: true),
-        "gpt-daybreak-blue-latest": Price(inputPerMillion: 4, cachedInputPerMillion: 0.4, outputPerMillion: 20, displayName: "Daybreak Blue", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
+        "gpt-daybreak-blue-latest": Price(inputPerMillion: 5, cachedInputPerMillion: 0.5, outputPerMillion: 30, displayName: "Daybreak Blue", priorityMultiplier: 2, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-daybreak-red-latest": Price(inputPerMillion: 12.5, cachedInputPerMillion: 1.25, outputPerMillion: 75, displayName: "Daybreak Red"),
         "gpt-5.5": Price(inputPerMillion: 5, cachedInputPerMillion: 0.5, outputPerMillion: 30, displayName: "GPT-5.5", priorityMultiplier: 2.5, fastCreditMultiplier: 2.5, longContext: true),
         "gpt-5.5-pro": Price(inputPerMillion: 30, cachedInputPerMillion: 30, outputPerMillion: 180, displayName: "GPT-5.5 Pro", longContext: true),
@@ -448,13 +449,6 @@ struct TokenPricingCatalog: Sendable {
     }
 
     private let prices: [String: Price]
-    private let snapshotPrices: [(prefix: String, price: Price)]
-
-    private init(prices: [String: Price]) {
-        self.prices = prices
-        snapshotPrices = prices.map { ("\($0.key)-20", $0.value) }
-            .sorted { $0.prefix.count > $1.prefix.count }
-    }
 
     /// Feed rates correct known models within 5x of the built-in price, guarding against a bad upstream edit.
     /// New models get base rates only; Fast mode stays unpriced and US residency uncharged until the built-in table learns them.
@@ -514,14 +508,20 @@ struct TokenPricingCatalog: Sendable {
         Decimal(sign: .plus, exponent: -6, significand: value)
     }
 
+    func estimateCost(for bucket: TokenUsageBucket) -> Cost? {
+        estimateCost(for: bucket.model, usage: bucket.usage, serviceTier: bucket.serviceTier,
+                     isLongContext: bucket.isLongContext == true, inferenceGeo: bucket.inferenceGeo, at: bucket.startedAt)
+    }
+
     func estimateCost(
         for model: String,
         usage: TokenUsagePayload,
         serviceTier: String? = nil,
         isLongContext: Bool = false,
-        inferenceGeo: String? = nil
+        inferenceGeo: String? = nil,
+        at date: Date = Date()
     ) -> Cost? {
-        guard usage.isConsistent, let price = price(for: model), let multiplier = speedMultiplier(for: price, serviceTier: serviceTier) else {
+        guard usage.isConsistent, let price = price(for: model), let multiplier = speedMultiplier(for: price, serviceTier: serviceTier, at: date) else {
             return nil
         }
 
@@ -559,9 +559,10 @@ struct TokenPricingCatalog: Sendable {
         usage: TokenUsagePayload,
         serviceTier: String? = nil,
         isLongContext: Bool = false,
-        inferenceGeo: String? = nil
+        inferenceGeo: String? = nil,
+        at date: Date = Date()
     ) -> Decimal? {
-        guard usage.isConsistent, let price = price(for: model), let multiplier = speedMultiplier(for: price, serviceTier: serviceTier) else {
+        guard usage.isConsistent, let price = price(for: model), let multiplier = speedMultiplier(for: price, serviceTier: serviceTier, at: date) else {
             return nil
         }
         let geo = geoMultiplier(for: price, inferenceGeo: inferenceGeo)
@@ -602,10 +603,12 @@ struct TokenPricingCatalog: Sendable {
         }
     }
 
-    private func speedMultiplier(for price: Price, serviceTier: String?) -> Decimal? {
+    private func speedMultiplier(for price: Price, serviceTier: String?, at date: Date) -> Decimal? {
         switch serviceTier?.lowercased() {
         case "ultrafast":
-            return price.ultrafastMultiplier
+            guard let rate = price.ultrafastMultiplier else { return nil }
+            if let end = price.halfPriceUltrafastUntil, date < end { return rate / 2 }
+            return rate
         case "priority", "fast":
             return price.fastModeUnpriced ? nil : price.priorityMultiplier
         case nil, "", "default", "standard", "auto":
@@ -632,13 +635,18 @@ struct TokenPricingCatalog: Sendable {
         return lower
     }
 
-    private func price(for model: String) -> Price? {
-        let normalized = Self.canonicalAntigravityModelID(model)
-        if let exact = prices[normalized] {
-            return exact
-        }
+    /// Dated snapshots share one history row and the base model's tier rules.
+    func modelID(for model: String) -> String {
+        if prices[model] != nil { return model }
+        let id = Self.canonicalAntigravityModelID(model)
+        if prices[id] != nil { return id }
+        guard let date = id.firstMatch(of: /-20[0-9]{2}(?:[0-9]{4}|-[0-9]{2}-[0-9]{2})?$/) else { return model }
+        let base = String(id[..<date.range.lowerBound])
+        return prices[base] == nil ? model : base
+    }
 
-        return snapshotPrices.first { normalized.hasPrefix($0.prefix) }?.price
+    private func price(for model: String) -> Price? {
+        prices[model] ?? prices[modelID(for: model)]
     }
 }
 
@@ -721,22 +729,21 @@ struct SessionLogFile: Equatable {
     let modifiedAt: Date
 }
 
-/// A scan with no changed log gives the same totals, so reuse the last report instead of re-aggregating
-/// every request. Its week and month windows slide, hence the reuse lapses after 30 minutes.
+/// Reuse totals until logs or prices change. Sliding windows expire after 30 minutes.
 final class UnchangedScanMemo: @unchecked Sendable {
     private let lock = NSLock()
-    private var last: (files: [SessionLogFile], report: TokenUsageReport)?
+    private var last: (files: [SessionLogFile], catalog: TokenPricingCatalog, report: TokenUsageReport)?
 
-    func report(for files: [SessionLogFile], now: Date) -> TokenUsageReport? {
+    func report(for files: [SessionLogFile], catalog: TokenPricingCatalog, now: Date) -> TokenUsageReport? {
         lock.withLock {
-            guard let last, last.files == files,
+            guard let last, last.catalog == catalog, last.files == files,
                   now.timeIntervalSince(last.report.generatedAt ?? .distantPast) < 30 * 60 else { return nil }
             return last.report
         }
     }
 
-    func remember(_ report: TokenUsageReport, for files: [SessionLogFile]) {
-        lock.withLock { last = (files, report) }
+    func remember(_ report: TokenUsageReport, for files: [SessionLogFile], catalog: TokenPricingCatalog) {
+        lock.withLock { last = (files, catalog, report) }
     }
 }
 

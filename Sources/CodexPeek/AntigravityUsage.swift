@@ -445,7 +445,7 @@ final class AntigravityTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         let weekCutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
         let monthCutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
         let files = Self.transcriptFiles(in: brainRootsProvider(), fileManager: fileManager)
-        if let reused = memo.report(for: files, now: now) { return reused }
+        if let reused = memo.report(for: files, catalog: pricingCatalog, now: now) { return reused }
         var index = (try? indexStore?.load()) ?? TokenUsageSessionIndex()
         let parserChanged = index.agyParserVersion != Self.parserVersion
         if parserChanged {
@@ -507,7 +507,8 @@ final class AntigravityTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                         usage: request.usage,
                         serviceTier: request.serviceTier,
                         isLongContext: request.isLongContext == true,
-                        inferenceGeo: request.inferenceGeo
+                        inferenceGeo: request.inferenceGeo,
+                        at: request.startedAt
                     )
                 )
             }
@@ -525,7 +526,7 @@ final class AntigravityTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         if indexChanged {
             try? indexStore?.save(index)
         }
-        memo.remember(report, for: files)
+        memo.remember(report, for: files, catalog: pricingCatalog)
         return report
     }
 
@@ -545,7 +546,7 @@ final class AntigravityTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         for bucket in sourceBuckets {
             let name = catalog.displayModelName(for: bucket.model)
             tokensByModel[name, default: 0] += bucket.usage.totalTokens
-            if let cost = catalog.estimateCost(for: bucket.model, usage: bucket.usage, isLongContext: bucket.isLongContext == true) {
+            if let cost = catalog.estimateCost(for: bucket) {
                 costByModel[name, default: 0] += cost.total
             }
         }

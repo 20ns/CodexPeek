@@ -6,7 +6,7 @@ struct LegacyTokenUsageStats: Codable, Equatable {
 }
 
 enum ClaudeLegacyUsage {
-    static func backfill(_ report: TokenUsageReport, from statsURL: URL) -> TokenUsageReport {
+    static func backfill(_ report: TokenUsageReport, from statsURL: URL, catalog: TokenPricingCatalog) -> TokenUsageReport {
         guard report.legacyStats == nil,
               let data = try? Data(contentsOf: statsURL),
               let stats = try? JSONDecoder().decode(Stats.self, from: data) else { return report }
@@ -42,7 +42,7 @@ enum ClaudeLegacyUsage {
             summary.cachedInputTokens += usage.cachedInputTokens
             summary.outputTokens += usage.outputTokens
             summary.totalTokens += usage.totalTokens
-            if let cost = TokenPricingCatalog.standard.estimateCost(for: model, usage: usage) {
+            if let cost = catalog.estimateCost(for: model, usage: usage) {
                 summary.estimatedCostUSD += cost.total
                 summary.uncachedInputCostUSD += cost.uncachedInput
                 summary.cachedInputCostUSD += cost.cachedInput
