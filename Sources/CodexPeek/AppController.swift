@@ -1177,7 +1177,7 @@ final class AppController: NSObject, NSPopoverDelegate {
                     try Task.checkCancellation()
                     let report = try tokenUsageSource.usageReport()
                     try Task.checkCancellation()
-                    try tokenReportStore.save(report)
+                    try? tokenReportStore.save(report)
                     return report
                 }
                 report = try? await withTaskCancellationHandler {
@@ -1230,7 +1230,7 @@ final class AppController: NSObject, NSPopoverDelegate {
                     try Task.checkCancellation()
                     let report = try source.usageReport()
                     try Task.checkCancellation()
-                    try store.save(report)
+                    try? store.save(report)
                     return report
                 }
                 let report = try await withTaskCancellationHandler {
@@ -1273,7 +1273,7 @@ final class AppController: NSObject, NSPopoverDelegate {
                     try Task.checkCancellation()
                     let report = try source.usageReport()
                     try Task.checkCancellation()
-                    try store.save(report)
+                    try? store.save(report)
                     return report
                 }
                 let report = try await withTaskCancellationHandler {
