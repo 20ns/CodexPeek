@@ -1,5 +1,18 @@
 # Release Notes
 
+## 1.0.19
+
+- Run on Intel Macs as well as Apple Silicon. Downloads now open with the usual "Open Anyway" prompt instead of a "damaged" warning.
+- Stop a signed-out Antigravity CLI from opening your browser every five minutes. CodexPeek now says agy isn't signed in and waits for Retry.
+- Fix a crash when the Codex helper exits early, and find Codex installed through nvm, volta, mise or asdf.
+- Clear Codex limits once they reset instead of showing an old "Limit reached".
+- Back up a Codex login CodexPeek doesn't recognise before an account switch replaces it.
+- Back off properly when Claude rate-limits usage requests, explain expired sign-ins, read the Keychain far less often, and keep a symlinked `settings.json` intact.
+- Keep Usage History working when a log disappears mid-scan, say when compressed Codex logs were skipped because `zstd` is missing, group dated model snapshots with their base model, and never overwrite plan history that failed to load.
+- New app icon and an MIT licence.
+
+This is the first published build since 1.0.14. It also includes 1.0.15 to 1.0.18: Antigravity quota from `agy /usage`, weekly usage in the tabs, Claude plan badges, lower battery use between refreshes, GPT-6.3 Astra and GPT-6.2 pricing, and every model in Usage History. See the [full notes](https://github.com/20ns/CodexPeek/blob/main/Docs/RELEASE.md).
+
 ## 1.0.18
 
 - Add built-in rates for GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol, including Fast, long context and the GPT-6.2 Ultrafast promotion. Update GPT-5.6 Sol and Daybreak Blue rates.

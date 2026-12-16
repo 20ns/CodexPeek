@@ -3,9 +3,10 @@ import Foundation
 final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked Sendable {
     private let environment: [String: String]
     private let fileManager: FileManager
-    private let lock = NSLock()
-    private var shellResult: URL?
-    private var lastShellAttempt: Date?
+    // Shared by every locator instance, so the login shell runs at most once a minute app-wide.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var shellResult: URL?
+    nonisolated(unsafe) private static var lastShellAttempt: Date?
 
     init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -58,23 +59,23 @@ final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked S
     private func nvmBinDirectories() -> [String] {
         let root = NSString(string: "~/.nvm/versions/node").expandingTildeInPath
         let versions = (try? fileManager.contentsOfDirectory(atPath: root)) ?? []
-        return versions.sorted(by: >).map { "\(root)/\($0)/bin" }
+        return versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { "\(root)/\($0)/bin" }
     }
 
     /// A Finder-launched app has a bare PATH, so ask the user's login shell where `codex` lives.
     /// Successes are cached; failures are retried at most once a minute.
     // ponytail: `-lc` skips ~/.zshrc, so tools put on PATH only there are missed; set CODEX_CLI_PATH instead.
     private func locateViaLoginShell() -> URL? {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
 
-        if let shellResult, isExecutable(at: shellResult.path) {
-            return shellResult
+        if let shellResult = Self.shellResult, isExecutable(at: shellResult.path) {
+            return Self.shellResult
         }
-        if let lastShellAttempt, Date().timeIntervalSince(lastShellAttempt) < 60 {
+        if let lastShellAttempt = Self.lastShellAttempt, Date().timeIntervalSince(lastShellAttempt) < 60 {
             return nil
         }
-        lastShellAttempt = Date()
+        Self.lastShellAttempt = Date()
 
         let process = Process()
         let output = Pipe()
@@ -97,8 +98,8 @@ final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked S
               isExecutable(at: path) else {
             return nil
         }
-        shellResult = URL(fileURLWithPath: path)
-        return shellResult
+        Self.shellResult = URL(fileURLWithPath: path)
+        return Self.shellResult
     }
 
     private func isExecutable(at path: String) -> Bool {

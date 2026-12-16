@@ -58,6 +58,7 @@ actor ClaudeCodeUsageSource {
         if let cachedToken { token = cachedToken } else { token = try await readToken() }
         var (data, response) = try await fetch(token)
         if response.statusCode == 401, reusedToken { // the cached token may just have been refreshed by Claude Code
+            cachedToken = nil
             token = try await readToken()
             (data, response) = try await fetch(token)
         }

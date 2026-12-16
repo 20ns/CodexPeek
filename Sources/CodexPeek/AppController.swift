@@ -126,8 +126,8 @@ final class AppController: NSObject, NSPopoverDelegate {
         let agyDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
             + [home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
         var found: [PopoverProvider] = []
-        if (try? DefaultCodexExecutableLocator(environment: environment).findExecutableURL()) != nil
-            || exists(home.appendingPathComponent(".codex/auth.json")) {
+        // Directory checks only: the Codex locator can spawn a login shell, and this runs before the icon appears.
+        if exists(environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")) {
             found.append(.codex)
         }
         if exists(ClaudeCodeTokenUsageSource.defaultProjectsRoot(environment: environment, homeDirectory: home).deletingLastPathComponent()) {

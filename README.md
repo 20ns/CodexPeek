@@ -63,7 +63,7 @@ If you prefer the terminal, this does the same as step 3:
 xattr -dr com.apple.quarantine /Applications/CodexPeek.app
 ```
 
-CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns on the services it finds on your Mac. The settings button at the bottom of the menu changes which services show, which one drives the menu-bar icon, and Launch at Login.
+CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns on the services it finds on your Mac, or all three if it finds none. The settings button at the bottom of the menu changes which services show, which one drives the menu-bar icon, and Launch at Login.
 
 ### What each service needs
 
@@ -72,6 +72,8 @@ CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns o
 | Codex | The [Codex CLI](https://github.com/openai/codex), signed in with `codex login` |
 | Claude Code | [Claude Code](https://claude.com/claude-code), signed in |
 | Antigravity | The `agy` CLI, signed in |
+
+The first time CodexPeek reads your Claude Code login, macOS asks whether it may use the `Claude Code-credentials` Keychain item. Choose Always Allow so it doesn't ask again.
 
 Codex compresses older session logs. To include them in Usage History, install `zstd` (`brew install zstd`).
 

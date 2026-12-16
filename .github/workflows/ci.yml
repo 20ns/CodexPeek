@@ -13,6 +13,10 @@ on:
 permissions:
   contents: write
 
+# Queue runs per branch so two quick pushes to main can't race to publish the same release.
+concurrency:
+  group: ci-${{ github.ref }}
+
 jobs:
   build:
     runs-on: macos-latest

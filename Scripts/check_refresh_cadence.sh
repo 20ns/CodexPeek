@@ -301,7 +301,7 @@ while IFS= read -r file; do
     main.swift|AppController.swift|AccountProfiles.swift|ClaudeCodeUsageSource.swift|SelfTestRunner.swift) continue ;;
   esac
   sources+=("$file")
-done < <(rg --files "$ROOT_DIR/Sources/CodexPeek" -g '*.swift')
+done < <(find "$ROOT_DIR/Sources/CodexPeek" -name '*.swift')
 swiftc -swift-version 6 "${sources[@]}" "$CHECK_DIR/AppController.swift" "$CHECK_DIR/AccountProfiles.swift" \
   "$CHECK_DIR/main.swift" -framework AppKit -framework ServiceManagement -o "$CHECK_DIR/check"
 CLAUDE_CONFIG_DIR="$CHECK_DIR/claude" AGY_CONFIG_DIR="$CHECK_DIR/agy" AGY_BRAIN_ROOTS="$CHECK_DIR/agy-brain" "$CHECK_DIR/check" "$CHECK_DIR"
