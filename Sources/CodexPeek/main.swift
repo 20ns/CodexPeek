@@ -1,6 +1,9 @@
 import AppKit
 import Darwin
 
+// Writing to a child that already exited must fail with EPIPE, not kill the app.
+signal(SIGPIPE, SIG_IGN)
+
 if CommandLine.arguments.contains("--claude-statusline") {
     do {
         let data = FileHandle.standardInput.readDataToEndOfFile()

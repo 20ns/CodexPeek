@@ -47,7 +47,7 @@ actor UsageRepository {
     }
 
     func loadCachedSnapshot() -> CodexUsageSnapshot? {
-        try? cacheStore.load()
+        try? cacheStore.load()?.withSource(.cache, stale: true)
     }
 
     private func merge(

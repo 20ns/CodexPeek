@@ -3,6 +3,9 @@ import Foundation
 final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked Sendable {
     private let environment: [String: String]
     private let fileManager: FileManager
+    private let lock = NSLock()
+    private var shellResult: URL?
+    private var lastShellAttempt: Date?
 
     init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -31,8 +34,12 @@ final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked S
             NSString(string: "~/.local/share/pnpm").expandingTildeInPath,
             NSString(string: "~/.cargo/bin").expandingTildeInPath,
             NSString(string: "~/.bun/bin").expandingTildeInPath,
-            NSString(string: "~/bin").expandingTildeInPath
-        ])
+            NSString(string: "~/bin").expandingTildeInPath,
+            NSString(string: "~/.volta/bin").expandingTildeInPath,
+            NSString(string: "~/.npm-global/bin").expandingTildeInPath,
+            NSString(string: "~/.local/share/mise/shims").expandingTildeInPath,
+            NSString(string: "~/.asdf/shims").expandingTildeInPath
+        ] + nvmBinDirectories())
 
         for path in searchPaths where !path.isEmpty {
             let candidate = URL(fileURLWithPath: path).appendingPathComponent("codex")
@@ -41,7 +48,57 @@ final class DefaultCodexExecutableLocator: CodexExecutableLocating, @unchecked S
             }
         }
 
+        if let url = locateViaLoginShell() {
+            return url
+        }
+
         throw CodexUsageError.codexExecutableNotFound
+    }
+
+    private func nvmBinDirectories() -> [String] {
+        let root = NSString(string: "~/.nvm/versions/node").expandingTildeInPath
+        let versions = (try? fileManager.contentsOfDirectory(atPath: root)) ?? []
+        return versions.sorted(by: >).map { "\(root)/\($0)/bin" }
+    }
+
+    /// A Finder-launched app has a bare PATH, so ask the user's login shell where `codex` lives.
+    /// Successes are cached; failures are retried at most once a minute.
+    // ponytail: `-lc` skips ~/.zshrc, so tools put on PATH only there are missed; set CODEX_CLI_PATH instead.
+    private func locateViaLoginShell() -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let shellResult, isExecutable(at: shellResult.path) {
+            return shellResult
+        }
+        if let lastShellAttempt, Date().timeIntervalSince(lastShellAttempt) < 60 {
+            return nil
+        }
+        lastShellAttempt = Date()
+
+        let process = Process()
+        let output = Pipe()
+        let finished = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: environment["SHELL"] ?? "/bin/zsh")
+        process.arguments = ["-lc", "command -v codex"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        process.terminationHandler = { _ in finished.signal() }
+
+        guard (try? process.run()) != nil else { return nil }
+        if finished.wait(timeout: .now() + 3) == .timedOut {
+            process.terminate()
+            return nil
+        }
+
+        let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard let path = text.split(separator: "\n").map(String.init).last(where: { $0.hasPrefix("/") }),
+              isExecutable(at: path) else {
+            return nil
+        }
+        shellResult = URL(fileURLWithPath: path)
+        return shellResult
     }
 
     private func isExecutable(at path: String) -> Bool {

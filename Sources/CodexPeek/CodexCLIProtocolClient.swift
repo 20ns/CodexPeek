@@ -81,6 +81,7 @@ final class CodexCLIProtocolClient: CodexUsageLiveSource, @unchecked Sendable {
                     collector.append(line: line)
                 }
             }
+            collector.close()
             readGroup.leave()
         }
 
@@ -90,27 +91,23 @@ final class CodexCLIProtocolClient: CodexUsageLiveSource, @unchecked Sendable {
             readGroup.leave()
         }
 
-        try send(data: AppServerRequestBuilder.initializeData(), to: writer)
-        _ = try collector.waitForEnvelope(
-            id: 1,
-            as: AppServerInitializeResponse.self,
-            timeout: timeout
-        )
+        let accountEnvelope: AppServerTypedEnvelope<AppServerAccountReadResponse>
+        let rateLimitsEnvelope: AppServerTypedEnvelope<AppServerRateLimitsResponse>
+        do {
+            try send(data: AppServerRequestBuilder.initializeData(), to: writer)
+            _ = try collector.waitForEnvelope(id: 1, as: AppServerInitializeResponse.self, timeout: timeout)
 
-        try send(data: AppServerRequestBuilder.initializedData(), to: writer)
-        try send(data: AppServerRequestBuilder.accountReadData(), to: writer)
-        let accountEnvelope = try collector.waitForEnvelope(
-            id: 2,
-            as: AppServerAccountReadResponse.self,
-            timeout: timeout
-        )
+            try send(data: AppServerRequestBuilder.initializedData(), to: writer)
+            try send(data: AppServerRequestBuilder.accountReadData(), to: writer)
+            accountEnvelope = try collector.waitForEnvelope(id: 2, as: AppServerAccountReadResponse.self, timeout: timeout)
 
-        try send(data: AppServerRequestBuilder.rateLimitsReadData(), to: writer)
-        let rateLimitsEnvelope = try collector.waitForEnvelope(
-            id: 3,
-            as: AppServerRateLimitsResponse.self,
-            timeout: timeout
-        )
+            try send(data: AppServerRequestBuilder.rateLimitsReadData(), to: writer)
+            rateLimitsEnvelope = try collector.waitForEnvelope(id: 3, as: AppServerRateLimitsResponse.self, timeout: timeout)
+        } catch is ProcessStreamClosed {
+            // The child exited early (no `app-server`, missing node, ...): report why instead of timing out.
+            _ = readGroup.wait(timeout: .now() + 1)
+            throw CodexUsageError.processFailed(stderrText(stderrBox))
+        }
 
         cleanup(process: process, writer: writer, readGroup: readGroup)
         didCleanUp = true
@@ -120,10 +117,8 @@ final class CodexCLIProtocolClient: CodexUsageLiveSource, @unchecked Sendable {
         }
 
         if process.terminationStatus != 0 {
-            let stderrText = String(data: stderrBox.get(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown error"
             if accountEnvelope.result == nil || rateLimitsEnvelope.result == nil {
-                throw CodexUsageError.processFailed(stderrText)
+                throw CodexUsageError.processFailed(stderrText(stderrBox))
             }
         }
 
@@ -156,7 +151,16 @@ final class CodexCLIProtocolClient: CodexUsageLiveSource, @unchecked Sendable {
     }
 
     private func send(data: Data, to handle: FileHandle) throws {
-        try handle.write(contentsOf: data)
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            throw ProcessStreamClosed()
+        }
+    }
+
+    private func stderrText(_ box: LockedDataBox) -> String {
+        let text = String(data: box.get(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? "Codex app-server exited unexpectedly" : text
     }
 
     private func cleanup(process: Process, writer: FileHandle, readGroup: DispatchGroup) {
@@ -245,6 +249,8 @@ final class CodexCLIProtocolClient: CodexUsageLiveSource, @unchecked Sendable {
     }
 }
 
+private struct ProcessStreamClosed: Error {}
+
 private final class LockedDataBox: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
@@ -266,10 +272,19 @@ private final class ResponseCollector: @unchecked Sendable {
     private let lock = NSLock()
     private let semaphore = DispatchSemaphore(value: 0)
     private var lines: [String] = []
+    private var isClosed = false
 
     func append(line: String) {
         lock.lock()
         lines.append(line)
+        lock.unlock()
+        semaphore.signal()
+    }
+
+    /// Called at stdout EOF so waiters fail fast instead of sitting out the timeout.
+    func close() {
+        lock.lock()
+        isClosed = true
         lock.unlock()
         semaphore.signal()
     }
@@ -286,6 +301,10 @@ private final class ResponseCollector: @unchecked Sendable {
                 return envelope
             }
 
+            if isClosedNow() {
+                throw ProcessStreamClosed()
+            }
+
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0 {
                 throw CodexUsageError.timedOut
@@ -295,6 +314,12 @@ private final class ResponseCollector: @unchecked Sendable {
                 throw CodexUsageError.timedOut
             }
         }
+    }
+
+    private func isClosedNow() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isClosed
     }
 
     private func takeEnvelope<Result: Decodable>(

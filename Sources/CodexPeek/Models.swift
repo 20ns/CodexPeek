@@ -111,10 +111,19 @@ struct CodexUsageSnapshot: Codable, Equatable {
     var lastUpdatedAt: Date
     var isStale: Bool
 
-    func withSource(_ source: SnapshotSource, stale: Bool) -> CodexUsageSnapshot {
+    /// Non-live readings drop windows that already reset, so an old "Limit reached" can't linger.
+    func withSource(_ source: SnapshotSource, stale: Bool, now: Date = Date()) -> CodexUsageSnapshot {
         var copy = self
         copy.source = source
         copy.isStale = stale
+        guard source != .live else { return copy }
+        func current(_ window: RateLimitWindowSnapshot?) -> RateLimitWindowSnapshot? {
+            window.flatMap { ($0.resetsAt ?? .distantFuture) > now ? $0 : nil }
+        }
+        copy.primary = current(primary)
+        copy.secondary = current(secondary)
+        copy.spark?.primary = current(spark?.primary)
+        copy.spark?.secondary = current(spark?.secondary)
         return copy
     }
 }
