@@ -59,6 +59,8 @@ final class AppController: NSObject, NSPopoverDelegate {
     private var agySnapshot: AntigravityUsageSnapshot?
     private var agyFetchTask: Task<Void, Never>?
     private var lastAgyFetch = Date.distantPast
+    /// No automatic agy fetch before this; a signed-out agy waits for the user (Retry), other failures back off for an hour.
+    private var agyRetryAfter = Date.distantPast
     private var claudePlan: String?
     private var agyUsageError: String?
     private var agyTokenReport: TokenUsageReport?
@@ -1388,11 +1390,24 @@ final class AppController: NSObject, NSPopoverDelegate {
     /// Asks the agy CLI for fresh quota (it only reaches the cache via the statusline while the TUI is open).
     /// Never call this from the cache watcher: the fetch rewrites that file and would loop.
     private func fetchAgyUsage(force: Bool = false) {
-        guard agyEnabled, agyFetchTask == nil else { return }
-        if !force, agyUsageError == nil, !AntigravityStatusLine.needsFetch(lastFetch: lastAgyFetch) { // a failed fetch retries
-            AntigravityStatusLine.renew()
-            return
+        guard agyEnabled, agyFetchTask == nil, force || Date() >= agyRetryAfter else { return }
+        let last = lastAgyFetch
+        Task { [weak self] in
+            if !force {
+                // The transcript scan stats ~1,300 files, so keep it off the main actor.
+                let due = await Task.detached(priority: .utility) {
+                    let due = AntigravityStatusLine.needsFetch(lastFetch: last)
+                    if !due { AntigravityStatusLine.renew() }
+                    return due
+                }.value
+                guard due else { return }
+            }
+            self?.runAgyFetch()
         }
+    }
+
+    private func runAgyFetch() {
+        guard agyEnabled, agyFetchTask == nil else { return }
         let started = Date()
         agyFetchTask = Task { [weak self] in
             let result: Result<AntigravityUsageSnapshot, Error>
@@ -1402,12 +1417,21 @@ final class AppController: NSObject, NSPopoverDelegate {
             switch result {
             case .success(let snapshot):
                 self.lastAgyFetch = started
+                self.agyRetryAfter = .distantPast
                 self.agySnapshot = snapshot
                 self.agyUsageError = nil
             case .failure(let error):
                 self.agySnapshot?.isStale = true
-                // No agy CLI is a normal setup (app or ACP only), not an error worth a banner every 5 minutes.
-                self.agyUsageError = (error as? AntigravityStatusLine.FetchError) == .notFound ? nil : error.localizedDescription
+                switch error as? AntigravityStatusLine.FetchError {
+                case .notFound: // a normal setup (app or ACP only), not an error worth a banner every 5 minutes
+                    self.agyUsageError = nil
+                case .notSignedIn:
+                    self.agyRetryAfter = .distantFuture // until Retry or a fresh statusline reading
+                    self.agyUsageError = error.localizedDescription
+                default:
+                    self.agyRetryAfter = Date().addingTimeInterval(60 * 60)
+                    self.agyUsageError = error.localizedDescription
+                }
             }
             self.render()
         }
@@ -1420,6 +1444,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             let cached = try AntigravityStatusLine.load()
             if let cached, cached.updatedAt != agySnapshot?.updatedAt, !cached.isStale {
                 agyUsageError = nil
+                agyRetryAfter = .distantPast // a fresh reading means agy works again
             }
             agySnapshot = cached
         } catch {
@@ -1438,7 +1463,6 @@ final class AppController: NSObject, NSPopoverDelegate {
             }
             claudeSnapshot = cached
             if claudeUsageError != nil { claudeSnapshot?.isStale = true }
-            claudeBridgeEnabled = try ClaudeCodeStatusLine.isInstalled()
         } catch {
             claudeSnapshot?.isStale = true
             let now = Date()
@@ -1447,6 +1471,8 @@ final class AppController: NSObject, NSPopoverDelegate {
             if (claudeSnapshot?.modelWeekly?.resetsAt ?? .distantFuture) <= now { claudeSnapshot?.modelWeekly = nil }
             claudeUsageError = "Could not read local Claude usage"
         }
+        // Separate from the cache load: an unparseable settings.json must not make fresh data look broken.
+        claudeBridgeEnabled = (try? ClaudeCodeStatusLine.isInstalled()) ?? false
         render()
     }
 
@@ -1455,7 +1481,6 @@ final class AppController: NSObject, NSPopoverDelegate {
             $0.isStale || Date().timeIntervalSince($0.updatedAt) >= Self.refreshInterval - Self.refreshTolerance
         } ?? true
         guard claudeEnabled, claudeUsageTask == nil, force || due else { return }
-        claudePlan = ClaudeCodePlan.load() // same cadence as the quota fetch; the plan rarely changes
         refreshTimer?.fireDate = Date().addingTimeInterval(Self.refreshInterval)
         claudeUsageTask = Task { [weak self] in
             guard let self else { return }
@@ -1464,6 +1489,8 @@ final class AppController: NSObject, NSPopoverDelegate {
                 self.render()
                 if Task.isCancelled, self.claudeEnabled { self.refreshClaudeAccountUsage(force: true) }
             }
+            // Same cadence as the quota fetch; .claude.json can be megabytes, so parse it off the main actor.
+            self.claudePlan = await Task.detached(priority: .utility) { ClaudeCodePlan.load() }.value
             do {
                 if let fresh = try await self.claudeUsageSource.refresh(force: force) {
                     guard !Task.isCancelled, self.claudeEnabled else { return }

@@ -28,6 +28,9 @@ actor ClaudeCodeUsageSource {
     private var isRefreshing = false
     private var nextAllowedAttempt = Date.distantPast
     private var retryLocked = false
+    /// Re-reading the Keychain spawns `security` and can prompt, so keep the token until the server rejects it.
+    private var cachedToken: String?
+    private var rateLimitStreak = 0
 
     init(
         cacheURL: URL = ClaudeCodeStatusLine.cacheURL,
@@ -50,10 +53,18 @@ actor ClaudeCodeUsageSource {
         defer { isRefreshing = false }
         nextAllowedAttempt = current.addingTimeInterval(Self.gap)
         retryLocked = false
-        let token = try await readToken()
-        let (data, response) = try await fetch(token)
+        let reusedToken = cachedToken != nil
+        var token: String
+        if let cachedToken { token = cachedToken } else { token = try await readToken() }
+        var (data, response) = try await fetch(token)
+        if response.statusCode == 401, reusedToken { // the cached token may just have been refreshed by Claude Code
+            token = try await readToken()
+            (data, response) = try await fetch(token)
+        }
+        cachedToken = token
         switch response.statusCode {
         case 200:
+            rateLimitStreak = 0
             do {
                 guard let snapshot = try ClaudeCodeStatusLine.captureOAuth(data, at: cacheURL, now: current) else {
                     throw ClaudeUsageSourceError.unavailable
@@ -63,9 +74,12 @@ actor ClaudeCodeUsageSource {
                 throw error
             } catch { throw ClaudeUsageSourceError.rejected }
         case 401, 403:
-            throw ClaudeUsageSourceError.notSignedIn
+            cachedToken = nil
+            nextAllowedAttempt = current.addingTimeInterval(Self.maxDelay) // only a forced refresh (or restart) retries sooner
+            throw response.statusCode == 401 ? ClaudeUsageSourceError.expired : .missingScope
         case 429:
-            nextAllowedAttempt = current.addingTimeInterval(Self.retryDelay(response, now: current))
+            rateLimitStreak += 1
+            nextAllowedAttempt = current.addingTimeInterval(Self.retryDelay(response, now: current, streak: rateLimitStreak))
             retryLocked = true
             throw ClaudeUsageSourceError.rateLimited
         default:
@@ -73,14 +87,22 @@ actor ClaudeCodeUsageSource {
         }
     }
 
-    private static func retryDelay(_ response: HTTPURLResponse, now: Date) -> TimeInterval {
-        guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return gap }
-        if let seconds = Double(value), seconds.isFinite { return max(seconds, gap) }
+    /// Repeated 429s double the wait from the base gap, and a huge Retry-After is capped.
+    private static let maxDelay: TimeInterval = 60 * 60
+
+    private static func retryDelay(_ response: HTTPURLResponse, now: Date, streak: Int) -> TimeInterval {
+        let backoff = gap * pow(2, Double(min(streak, 10) - 1))
+        return min(max(retryAfter(response, now: now) ?? 0, backoff), maxDelay)
+    }
+
+    private static func retryAfter(_ response: HTTPURLResponse, now: Date) -> TimeInterval? {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
+        if let seconds = Double(value), seconds.isFinite { return seconds }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        return max(formatter.date(from: value)?.timeIntervalSince(now) ?? 0, gap)
+        return formatter.date(from: value)?.timeIntervalSince(now)
     }
 }
 
@@ -182,23 +204,27 @@ enum ClaudeCredential {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
         process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
         process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         let stdout = Pipe()
-        let stderr = Pipe()
         process.standardOutput = stdout
-        process.standardError = stderr
         try process.run()
-        let deadline = Date().addingTimeInterval(3)
-        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
-        if process.isRunning {
-            process.terminate()
-            let killAfter = Date().addingTimeInterval(0.2)
-            while process.isRunning && Date() < killAfter { Thread.sleep(forTimeInterval: 0.02) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        // Drain the pipe while waiting: a full 64 KB pipe would block `security` until the timeout.
+        let reader = PipeReader()
+        let done = DispatchGroup()
+        done.enter()
+        DispatchQueue.global().async {
+            reader.data = stdout.fileHandleForReading.readDataToEndOfFile()
+            done.leave()
+        }
+        if done.wait(timeout: .now() + 3) == .timedOut {
+            kill(process.processIdentifier, SIGKILL) // also closes the pipe, which ends the reader
+            process.waitUntilExit()
             throw ClaudeUsageSourceError.timedOut
         }
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        _ = stderr.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else { return Data() }
-        return data
+        return reader.data
     }
+
+    private final class PipeReader: @unchecked Sendable { var data = Data() }
 }
