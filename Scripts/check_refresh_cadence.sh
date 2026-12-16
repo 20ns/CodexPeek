@@ -78,6 +78,9 @@ controller.configureStatusItem()
 controller.configurePopover()
 precondition(controller.codexEnabled && controller.claudeEnabled && controller.agyEnabled, "All three providers must default to enabled")
 precondition(!controller.showAccountEmail, "Account email must be hidden by default")
+controller.popoverViewModel.primaryProvider = .antigravity
+precondition(controller.popoverViewModel.enabledProviders == [.antigravity, .codex, .claude], "The primary provider must lead the menu")
+controller.popoverViewModel.primaryProvider = .codex
 precondition(controller.statusItem.button?.toolTip == nil, "Status bar button must not set a sticky toolTip")
 
 // Privacy check: a managed profile named with an email must not leak when showAccountEmail == false.
