@@ -2,20 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "CodexPeek",
+    name: "FuelPeek",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .executable(
-            name: "CodexPeek",
-            targets: ["CodexPeek"]
+            name: "FuelPeek",
+            targets: ["FuelPeek"]
         )
     ],
     targets: [
         .executableTarget(
-            name: "CodexPeek",
-            path: "Sources/CodexPeek",
+            name: "FuelPeek",
+            path: "Sources/FuelPeek",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ServiceManagement")

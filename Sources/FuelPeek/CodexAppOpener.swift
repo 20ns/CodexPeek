@@ -67,7 +67,7 @@ final class CodexAppOpener: @unchecked Sendable {
         let codexHome = environment["CODEX_HOME"] ?? ""
         let command = [
             "clear",
-            "echo 'CodexPeek account sign-in'",
+            "echo 'FuelPeek account sign-in'",
             "echo",
             "CODEX_HOME=\(shellQuoted(codexHome)) \(shellQuoted(executableURL.path)) login"
         ].joined(separator: "; ")

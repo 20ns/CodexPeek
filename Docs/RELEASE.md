@@ -1,5 +1,10 @@
 # Release Notes
 
+## 1.1.0
+
+- CodexPeek is now FuelPeek, since it tracks Codex, Claude Code and Antigravity. Your settings, accounts and history carry over.
+- Upgrading: quit CodexPeek, delete `CodexPeek.app` from Applications, then install FuelPeek. If you used Launch at Login, turn it on again in FuelPeek.
+
 ## 1.0.19
 
 - Run on Intel Macs as well as Apple Silicon. Downloads now open with the usual "Open Anyway" prompt instead of a "damaged" warning.
@@ -92,12 +97,12 @@ This is the first published build since 1.0.14. It also includes 1.0.15 to 1.0.1
 2. Add a `## <version>` section at the top of this file.
 3. Push to `main`.
 
-CI runs the checks, builds a universal, ad-hoc signed `CodexPeek.dmg` and `CodexPeek.zip`, and publishes them as release `v<version>` with that section as the notes. A push whose version already has a release only builds.
+CI runs the checks, builds a universal, ad-hoc signed `FuelPeek.dmg` and `FuelPeek.zip`, and publishes them as release `v<version>` with that section as the notes. A push whose version already has a release only builds.
 
 Build the same files locally with `./Scripts/build_release.sh`. They land in `dist/`.
 
 ## First launch of an unsigned build
 
-Releases are ad-hoc signed but not notarized, so macOS blocks the first launch. The README and release notes tell users to open System Settings > Privacy & Security and click Open Anyway, or to run `xattr -dr com.apple.quarantine /Applications/CodexPeek.app`. Right-click > Open no longer bypasses Gatekeeper on macOS 15 and later.
+Releases are ad-hoc signed but not notarized, so macOS blocks the first launch. The README and release notes tell users to open System Settings > Privacy & Security and click Open Anyway, or to run `xattr -dr com.apple.quarantine /Applications/FuelPeek.app`. Right-click > Open no longer bypasses Gatekeeper on macOS 15 and later.
 
 Notarization needs a paid Apple Developer account. With one, add `codesign --options runtime` with a Developer ID and a `notarytool submit --wait` step to CI.

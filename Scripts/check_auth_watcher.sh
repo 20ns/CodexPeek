@@ -34,5 +34,5 @@ try Data("third".utf8).write(to: auth, options: .atomic)
 check(true, "Login must refresh")
 print("Auth watcher checks passed.")
 SWIFT
-swiftc "$ROOT_DIR/Sources/CodexPeek/AuthFileWatcher.swift" "$CHECK_DIR/main.swift" -o "$CHECK_DIR/check"
+swiftc "$ROOT_DIR/Sources/FuelPeek/AuthFileWatcher.swift" "$CHECK_DIR/main.swift" -o "$CHECK_DIR/check"
 "$CHECK_DIR/check"

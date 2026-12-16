@@ -421,7 +421,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             launchAtLoginStatus = launchAtLoginController.status
         }
         if launchAtLoginStatus == .requiresApproval {
-            // macOS wants the user to switch CodexPeek on in Login Items.
+            // macOS wants the user to switch FuelPeek on in Login Items.
             closePopover()
             SMAppService.openSystemSettingsLoginItems()
         }
@@ -577,7 +577,7 @@ final class AppController: NSObject, NSPopoverDelegate {
         let label = privacySafeProfileLabel(for: activeProfile, snapshot: activeAccountSnapshot)
         let alert = NSAlert()
         alert.messageText = "Remove \(label)?"
-        alert.informativeText = "This removes the saved CodexPeek account profile from this Mac. You can add it again later by signing in."
+        alert.informativeText = "This removes the saved FuelPeek account profile from this Mac. You can add it again later by signing in."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
@@ -1426,7 +1426,7 @@ final class AppController: NSObject, NSPopoverDelegate {
         let agyBuckets = agySnapshot?.activeBuckets.map { "\($0.title): \($0.window.usedPercent)%" }.joined(separator: ", ") ?? "unavailable"
 
         return [
-            "CodexPeek \(version) (\(build))",
+            "FuelPeek \(version) (\(build))",
             "Profile: \(profileLabel)",
             "Profile home: \(profileHome)",
             "Account: \(account)",

@@ -9,12 +9,12 @@ python3 - "$ROOT_DIR" "$CHECK_DIR" <<'PY'
 from pathlib import Path
 import re, sys
 root, check = map(Path, sys.argv[1:])
-source = (root / 'Sources/CodexPeek/AppController.swift').read_text()
+source = (root / 'Sources/FuelPeek/AppController.swift').read_text()
 source, count = re.subn(r'    private func syncAccountStateFromDisk\(\) throws \{.*?\n    \}\n',
                        '    private func syncAccountStateFromDisk() throws {}\n', source, count=1, flags=re.S)
 assert count == 1
 (check / 'AppController.swift').write_text(source.replace('private ', ''))
-source = (root / 'Sources/CodexPeek/AccountProfiles.swift').read_text()
+source = (root / 'Sources/FuelPeek/AccountProfiles.swift').read_text()
 source, count = re.subn(r'    static func baseSupportURL\(\) -> URL \{.*?\n    \}',
                        '    static func baseSupportURL() -> URL { URL(fileURLWithPath: CommandLine.arguments[1]) }',
                        source, count=1, flags=re.S)
@@ -69,7 +69,7 @@ let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let profile = AccountProfile(id: "fixture", homePath: root.path, kind: .systemDefault)
 try Data("{}".utf8).write(to: profile.authURL)
 NSApplication.shared.setActivationPolicy(.prohibited)
-let suiteName = "CodexPeekProviderCheck.\(UUID().uuidString)"
+let suiteName = "FuelPeekProviderCheck.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suiteName)!
 defer { defaults.removePersistentDomain(forName: suiteName) }
 let controller = AppController(accountStore: AccountProfileStore(
@@ -301,7 +301,7 @@ while IFS= read -r file; do
     main.swift|AppController.swift|AccountProfiles.swift|ClaudeCodeUsageSource.swift|SelfTestRunner.swift) continue ;;
   esac
   sources+=("$file")
-done < <(find "$ROOT_DIR/Sources/CodexPeek" -name '*.swift')
+done < <(find "$ROOT_DIR/Sources/FuelPeek" -name '*.swift')
 swiftc -swift-version 6 "${sources[@]}" "$CHECK_DIR/AppController.swift" "$CHECK_DIR/AccountProfiles.swift" \
   "$CHECK_DIR/main.swift" -framework AppKit -framework ServiceManagement -o "$CHECK_DIR/check"
 CLAUDE_CONFIG_DIR="$CHECK_DIR/claude" AGY_CONFIG_DIR="$CHECK_DIR/agy" AGY_BRAIN_ROOTS="$CHECK_DIR/agy-brain" "$CHECK_DIR/check" "$CHECK_DIR"

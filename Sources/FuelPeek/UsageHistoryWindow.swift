@@ -18,7 +18,7 @@ final class UsageHistoryWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "CodexPeek Usage History"
+        window.title = "FuelPeek Usage History"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true

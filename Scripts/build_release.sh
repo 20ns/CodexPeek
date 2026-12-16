@@ -2,13 +2,13 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
-APP_NAME="CodexPeek"
+APP_NAME="FuelPeek"
 DIST_DIR="$ROOT_DIR/dist"
 APP_PATH="$ROOT_DIR/.build/${APP_NAME}.app"
 STAGING_DIR="$ROOT_DIR/.build/dmg-staging"
 
 cd "$ROOT_DIR"
-swift run CodexPeek --self-test
+swift run FuelPeek --self-test
 "$ROOT_DIR/Scripts/build_app.sh"
 
 rm -rf "$DIST_DIR" "$STAGING_DIR"

@@ -127,7 +127,7 @@ private enum ClaudeUsageHTTP {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("CodexPeek", forHTTPHeaderField: "User-Agent")
+        request.setValue("FuelPeek", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw ClaudeUsageSourceError.unavailable }

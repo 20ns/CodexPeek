@@ -1,39 +1,41 @@
 <p align="center">
-  <img src="AppResources/AppLogo.svg" alt="CodexPeek icon" width="112">
+  <img src="AppResources/AppLogo.svg" alt="FuelPeek icon" width="112">
 </p>
 
-<h1 align="center">CodexPeek</h1>
+<h1 align="center">FuelPeek</h1>
 
 <p align="center">
   Your Codex, Claude Code and Antigravity limits in the macOS menu bar.<br>
   See how much of each 5-hour and weekly window is left, when it resets, and what your usage would cost at API prices.
 </p>
 
+<p align="center"><sub>Formerly CodexPeek.</sub></p>
+
 <p align="center">
-  <a href="https://github.com/20ns/CodexPeek/releases/latest/download/CodexPeek.dmg"><b>Download for macOS</b></a> ·
+  <a href="https://github.com/20ns/FuelPeek/releases/latest/download/FuelPeek.dmg"><b>Download for macOS</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-compares">Compare</a> ·
   <a href="Docs/USAGE.md">How the numbers work</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/20ns/CodexPeek/releases/latest"><img src="https://img.shields.io/github/v/release/20ns/CodexPeek?label=release" alt="Latest release"></a>
+  <a href="https://github.com/20ns/FuelPeek/releases/latest"><img src="https://img.shields.io/github/v/release/20ns/FuelPeek?label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-black" alt="Universal binary">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/20ns/CodexPeek" alt="MIT licence"></a>
-  <a href="https://github.com/20ns/CodexPeek/actions/workflows/ci.yml"><img src="https://github.com/20ns/CodexPeek/actions/workflows/ci.yml/badge.svg" alt="Build and self-tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/20ns/FuelPeek" alt="MIT licence"></a>
+  <a href="https://github.com/20ns/FuelPeek/actions/workflows/ci.yml"><img src="https://github.com/20ns/FuelPeek/actions/workflows/ci.yml/badge.svg" alt="Build and self-tests"></a>
 </p>
 
 <p align="center">
-  <img src="Docs/Images/main.png" alt="CodexPeek's All view: 5-hour and weekly bars for Codex, Claude Code and Antigravity, with plan badges, reset countdowns and API-equivalent cost" width="346">
-  <img src="Docs/Images/codex.png" alt="CodexPeek's Codex tab: account, 5-hour and weekly windows with reset times and pace, and 7-day, 30-day and all-time estimates" width="346">
+  <img src="Docs/Images/main.png" alt="FuelPeek's All view: 5-hour and weekly bars for Codex, Claude Code and Antigravity, with plan badges, reset countdowns and API-equivalent cost" width="346">
+  <img src="Docs/Images/codex.png" alt="FuelPeek's Codex tab: account, 5-hour and weekly windows with reset times and pace, and 7-day, 30-day and all-time estimates" width="346">
 </p>
 
-## Why CodexPeek
+## Why FuelPeek
 
 If you pay for ChatGPT, Claude or Google AI plans and code with their agents, you keep running into the same questions. How close am I to the weekly limit? When does the 5-hour window reset? Can I start a long task now, or should I switch tools?
 
-CodexPeek answers them from the menu bar.
+FuelPeek answers them from the menu bar.
 
 - **Nothing to set up.** It reuses the logins your CLIs already have. No API keys, no browser cookies, no Full Disk Access.
 - **All three agents in one place.** Codex, Claude Code and Antigravity sit side by side, including per-model limits like Claude's Fable and Antigravity's Gemini Argon.
@@ -53,17 +55,19 @@ Limits refresh every five minutes, and the refresh button in the menu updates th
 
 ## Install
 
-1. [Download CodexPeek.dmg](https://github.com/20ns/CodexPeek/releases/latest/download/CodexPeek.dmg) and drag CodexPeek into Applications.
-2. Open it. CodexPeek isn't notarized yet, so macOS blocks the first launch.
-3. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to CodexPeek. You only do this once.
+1. [Download FuelPeek.dmg](https://github.com/20ns/FuelPeek/releases/latest/download/FuelPeek.dmg) and drag FuelPeek into Applications.
+2. Open it. FuelPeek isn't notarized yet, so macOS blocks the first launch.
+3. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to FuelPeek. You only do this once.
+
+Coming from CodexPeek? Quit it and delete `CodexPeek.app` from Applications. FuelPeek keeps your settings and accounts. Turn Launch at Login on again if you used it.
 
 If you prefer the terminal, this does the same as step 3:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/CodexPeek.app
+xattr -dr com.apple.quarantine /Applications/FuelPeek.app
 ```
 
-CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns on the services it finds on your Mac, or all three if it finds none. The settings button at the bottom of the menu changes which services show, which one drives the menu-bar icon, and Launch at Login.
+FuelPeek lives in the menu bar and has no Dock icon. On first launch it turns on the services it finds on your Mac, or all three if it finds none. The settings button at the bottom of the menu changes which services show, which one drives the menu-bar icon, and Launch at Login.
 
 ### What each service needs
 
@@ -73,17 +77,17 @@ CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns o
 | Claude Code | [Claude Code](https://claude.com/claude-code), signed in |
 | Antigravity | The `agy` CLI, signed in |
 
-The first time CodexPeek reads your Claude Code login, macOS asks whether it may use the `Claude Code-credentials` Keychain item. Choose Always Allow so it doesn't ask again.
+The first time FuelPeek reads your Claude Code login, macOS asks whether it may use the `Claude Code-credentials` Keychain item. Choose Always Allow so it doesn't ask again.
 
 Codex compresses older session logs. To include them in Usage History, install `zstd` (`brew install zstd`).
 
-If CodexPeek can't find `codex`, start it with `CODEX_CLI_PATH=/path/to/codex`.
+If FuelPeek can't find `codex`, start it with `CODEX_CLI_PATH=/path/to/codex`.
 
 ## How it compares
 
-There are good tools in this space already. CodexPeek is the focused one: three agents, live limits, and cost history, with nothing to configure. Here's an honest look as of December 2026.
+There are good tools in this space already. FuelPeek is the focused one: three agents, live limits, and cost history, with nothing to configure. Here's an honest look as of December 2026.
 
-| | CodexPeek | [CodexBar](https://github.com/steipete/CodexBar) | [ClaudeBar](https://github.com/tddworks/ClaudeBar) | [Claude Usage Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker) | [ccusage](https://github.com/ccusage/ccusage) |
+| | FuelPeek | [CodexBar](https://github.com/steipete/CodexBar) | [ClaudeBar](https://github.com/tddworks/ClaudeBar) | [Claude Usage Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker) | [ccusage](https://github.com/ccusage/ccusage) |
 | --- | --- | --- | --- | --- | --- |
 | What it tracks | Codex, Claude Code, Antigravity | 100+ providers | About 30 providers | Claude, Codex | Local logs from about 20 CLIs |
 | Live 5-hour and weekly limits | Yes | Yes | Yes | Yes | No, estimates from logs |
@@ -98,13 +102,13 @@ There are good tools in this space already. CodexPeek is the focused one: three 
 
 **Pick ccusage** if you want scriptable reports in the terminal.
 
-**Pick CodexPeek** if Codex, Claude Code and Antigravity are what you use, and you want their real limits and a per-model cost history in a small native app that never asks for a key or a cookie.
+**Pick FuelPeek** if Codex, Claude Code and Antigravity are what you use, and you want their real limits and a per-model cost history in a small native app that never asks for a key or a cookie.
 
 ## Where the data comes from
 
-- **Codex limits.** CodexPeek starts `codex app-server` for each refresh, reads your account and rate-limit windows, and stops it. If that fails, it falls back to local session data and marks the result as an estimate.
+- **Codex limits.** FuelPeek starts `codex app-server` for each refresh, reads your account and rate-limit windows, and stops it. If that fails, it falls back to local session data and marks the result as an estimate.
 - **Claude limits.** Fetched from Anthropic's usage endpoint with the credentials Claude Code already saved. Credentials stay in memory and go only to Anthropic. The endpoint isn't a documented public API, so a change on Anthropic's side may need an app update.
-- **Antigravity limits.** Read from `agy /usage`, which uses no tokens. CodexPeek runs it only after local Antigravity activity, after a quota reset, or once an hour.
+- **Antigravity limits.** Read from `agy /usage`, which uses no tokens. FuelPeek runs it only after local Antigravity activity, after a quota reset, or once an hour.
 - **History and costs.** Parsed from local session logs. Prices come from a built-in table, updated daily from [LiteLLM's public price list](https://github.com/BerriAI/litellm). Dollar amounts estimate API-equivalent value, not your subscription bill.
 
 [How the numbers work](Docs/USAGE.md) covers accounts, credentials, refresh timing, pricing caveats and the optional Claude status-line bridge.
@@ -114,21 +118,21 @@ There are good tools in this space already. CodexPeek is the focused one: three 
 You need macOS 14 or later and a Swift 6 toolchain (Xcode or the Command Line Tools).
 
 ```sh
-git clone https://github.com/20ns/CodexPeek.git
-cd CodexPeek
+git clone https://github.com/20ns/FuelPeek.git
+cd FuelPeek
 ./Scripts/build_app.sh
-open .build/CodexPeek.app
+open .build/FuelPeek.app
 ```
 
 Run the checks:
 
 ```sh
-swift run CodexPeek --self-test
+swift run FuelPeek --self-test
 ./Scripts/check_auth_watcher.sh
 ./Scripts/check_refresh_cadence.sh
 ```
 
-`./Scripts/build_release.sh` runs the self-test and writes `dist/CodexPeek.zip` and `dist/CodexPeek.dmg`. Pushing a version bump to `main` publishes a GitHub release automatically. See the [release checklist](Docs/RELEASE.md).
+`./Scripts/build_release.sh` runs the self-test and writes `dist/FuelPeek.zip` and `dist/FuelPeek.dmg`. Pushing a version bump to `main` publishes a GitHub release automatically. See the [release checklist](Docs/RELEASE.md).
 
 ## Contributing
 

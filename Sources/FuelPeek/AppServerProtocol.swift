@@ -221,7 +221,7 @@ private struct InitializeRequest: Encodable {
     let method = "initialize"
     let id = 1
     let params = InitializeParams(
-        clientInfo: ClientInfo(name: "CodexPeek", version: "0.1.0"),
+        clientInfo: ClientInfo(name: "FuelPeek", version: "0.1.0"),
         capabilities: nil
     )
 }

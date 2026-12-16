@@ -216,7 +216,7 @@ final class AccountProfileStore: @unchecked Sendable {
         let profileHomeURL = profile.homeURL.standardizedFileURL
         let managedRootPath = managedProfilesRootURL.standardizedFileURL.path
         guard profileHomeURL.path.hasPrefix(managedRootPath + "/") else {
-            throw CodexUsageError.invalidResponse("managed profile path is outside CodexPeek storage")
+            throw CodexUsageError.invalidResponse("managed profile path is outside FuelPeek storage")
         }
 
         let tombstoneURL = managedProfilesRootURL
@@ -356,6 +356,8 @@ final class AccountProfileStore: @unchecked Sendable {
 
     static func baseSupportURL() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // ponytail: keeps the folder name from before the FuelPeek rename. Managed profiles store absolute
+        // paths under it, so renaming it needs a migration of accounts.json too.
         return base.appendingPathComponent("CodexPeek", isDirectory: true)
     }
 }

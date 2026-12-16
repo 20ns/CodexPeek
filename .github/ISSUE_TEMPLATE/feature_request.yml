@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an improvement for CodexPeek
+description: Suggest an improvement for FuelPeek
 title: "[Feature] "
 labels:
   - enhancement
@@ -15,7 +15,7 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      placeholder: Describe what you want CodexPeek to do.
+      placeholder: Describe what you want FuelPeek to do.
     validations:
       required: true
   - type: textarea

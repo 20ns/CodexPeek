@@ -41,7 +41,7 @@ jobs:
       - name: Upload build
         uses: actions/upload-artifact@v4
         with:
-          name: CodexPeek
+          name: FuelPeek
           path: dist/
 
       - name: Publish release for a new version
@@ -63,9 +63,9 @@ jobs:
 
           ### Install
 
-          Download `CodexPeek.dmg`, drag CodexPeek to Applications and open it. It runs in the menu bar and works on Apple Silicon and Intel Macs with macOS 14 or later.
+          Download `FuelPeek.dmg`, drag FuelPeek to Applications and open it. It runs in the menu bar and works on Apple Silicon and Intel Macs with macOS 14 or later.
 
-          The app is not notarized yet, so macOS blocks the first launch. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to CodexPeek, then confirm. You only need to do this once.
+          The app is not notarized yet, so macOS blocks the first launch. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to FuelPeek, then confirm. You only need to do this once.
           EOF
-          gh release create "v$version" dist/CodexPeek.dmg dist/CodexPeek.zip \
-            --title "CodexPeek $version" --notes-file notes.md --target "$GITHUB_SHA"
+          gh release create "v$version" dist/FuelPeek.dmg dist/FuelPeek.zip \
+            --title "FuelPeek $version" --notes-file notes.md --target "$GITHUB_SHA"
