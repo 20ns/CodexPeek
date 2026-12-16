@@ -10,7 +10,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
 MASTER_ICON_PNG="$ROOT_DIR/.build/AppIcon-1024.png"
 
-for tool in swift qlmanage sips iconutil codesign; do
+for tool in swift sips iconutil codesign; do
   command -v "$tool" >/dev/null || {
     echo "Missing required tool: $tool" >&2
     exit 1
@@ -31,12 +31,23 @@ cp "$ROOT_DIR/AppResources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
 rm -rf "$ICONSET_DIR" "$MASTER_ICON_PNG"
 mkdir -p "$ICONSET_DIR"
-qlmanage -t -s 1024 -o "$ROOT_DIR/.build" "$ROOT_DIR/AppResources/AppLogo.svg" >/dev/null 2>&1
-if [[ ! -f "$ROOT_DIR/.build/AppLogo.svg.png" ]]; then
+# Render with AppKit, not qlmanage: Quick Look fills the transparent corners around the tile with white.
+cat > "$ROOT_DIR/.build/render_icon.swift" <<'SWIFT'
+import AppKit
+let args = CommandLine.arguments
+guard let image = NSImage(contentsOfFile: args[1]),
+      let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8,
+                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                 bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+image.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+NSGraphicsContext.current = nil
+try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[2]))
+SWIFT
+if ! swift "$ROOT_DIR/.build/render_icon.swift" "$ROOT_DIR/AppResources/AppLogo.svg" "$MASTER_ICON_PNG"; then
   echo "Failed to generate app icon from AppLogo.svg" >&2
   exit 1
 fi
-mv "$ROOT_DIR/.build/AppLogo.svg.png" "$MASTER_ICON_PNG"
 
 sips -z 16 16     "$MASTER_ICON_PNG" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
 sips -z 32 32     "$MASTER_ICON_PNG" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null

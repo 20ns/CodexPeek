@@ -1,5 +1,9 @@
 # Release Notes
 
+## 1.1.1
+
+- Fix the app icon showing a white square behind its rounded tile in Finder and Launchpad.
+
 ## 1.1.0
 
 - CodexPeek is now FuelPeek, since it tracks Codex, Claude Code and Antigravity. Your settings, accounts and history carry over.
