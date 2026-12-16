@@ -37,6 +37,7 @@ struct SelfTestRunner {
         try await testMockClientIntegration()
         try await testCodexLaunch()
         try await testAntigravityUsage()
+        try await testClaudeAgyReliability()
         print("All self-tests passed.")
     }
 
@@ -1886,6 +1887,96 @@ struct SelfTestRunner {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// Claude capture merging, 429/401/403 handling, token caching, symlinked settings, and a signed-out agy.
+    private func testClaudeAgyReliability() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reliability-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+
+        // An idle statusline re-render must not lower a reading within the same window
+        let cache = dir.appendingPathComponent("usage.json")
+        let reset = now.timeIntervalSince1970 + 3600, weeklyReset = now.timeIntervalSince1970 + 86400
+        func payload(_ five: Int, _ resetAt: Double, weekly: Bool) -> Data {
+            let seven = weekly ? #","seven_day":{"used_percentage":40,"resets_at":\#(weeklyReset)}"# : ""
+            return Data(#"{"rate_limits":{"five_hour":{"used_percentage":\#(five),"resets_at":\#(resetAt)}\#(seven)}}"#.utf8)
+        }
+        _ = try ClaudeCodeStatusLine.capture(payload(30, reset, weekly: true), at: cache, now: now)
+        let idle = try unwrap(try ClaudeCodeStatusLine.capture(payload(10, reset, weekly: false), at: cache, now: now), "idle capture")
+        try expect(idle.fiveHour?.usedPercent == 30, "idle capture keeps the higher percent")
+        let rolled = try unwrap(try ClaudeCodeStatusLine.capture(payload(2, reset + 18000, weekly: true), at: cache, now: now), "new window")
+        try expect(rolled.fiveHour?.usedPercent == 2, "a later reset starts a fresh window")
+
+        // 429s double the wait up to an hour, Retry-After is capped, 401/403 get their own message, the token is read once
+        final class Probe: @unchecked Sendable {
+            var now = Date(timeIntervalSince1970: 1_790_000_000)
+            var status = 200, reads = 0, calls = 0
+            var retryAfter: String?
+        }
+        let probe = Probe()
+        let source = ClaudeCodeUsageSource(cacheURL: cache, now: { probe.now }, readToken: { probe.reads += 1; return "fixture" }, fetch: { _ in
+            probe.calls += 1
+            let headers = probe.retryAfter.map { ["Retry-After": $0] }
+            return (Data(), try unwrap(HTTPURLResponse(url: URL(string: "https://example.com")!, statusCode: probe.status, httpVersion: nil, headerFields: headers), "response"))
+        })
+        func refreshError() async -> ClaudeUsageSourceError? {
+            do { _ = try await source.refresh(force: true) } catch let error as ClaudeUsageSourceError { return error } catch {}
+            return nil
+        }
+        probe.status = 429
+        for wait in [270.0, 540, 1080] { // 4.5 min doubling
+            _ = await refreshError()
+            let before = probe.calls
+            probe.now = probe.now.addingTimeInterval(wait - 1)
+            _ = try await source.refresh(force: true)
+            try expect(probe.calls == before, "429 wait of \(wait)s must hold")
+            probe.now = probe.now.addingTimeInterval(1)
+        }
+        probe.retryAfter = "999999"
+        _ = await refreshError()
+        probe.now = probe.now.addingTimeInterval(3601)
+        try expect(probe.reads == 1, "the token should be read from the keychain once, not on every refresh")
+        probe.status = 401
+        let expired = await refreshError()
+        try expect(probe.reads == 2, "a 401 on the cached token should trigger one fresh read")
+        probe.status = 403
+        let forbidden = await refreshError()
+        try expect(expired == .expired && forbidden == .missingScope, "401 and 403 must not both read as not signed in")
+
+        // Enabling the bridge must keep a symlinked settings.json a symlink
+        let real = dir.appendingPathComponent("dotfiles", isDirectory: true), config = dir.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data(#"{"url":"a/b"}"#.utf8).write(to: real.appendingPathComponent("settings.json"))
+        try FileManager.default.createSymbolicLink(at: config.appendingPathComponent("settings.json"), withDestinationURL: real.appendingPathComponent("settings.json"))
+        try ClaudeCodeStatusLine.install(executableURL: URL(fileURLWithPath: "/bin/echo"), configDirectory: config)
+        let installed = try String(contentsOf: real.appendingPathComponent("settings.json"), encoding: .utf8)
+        try expect((try? FileManager.default.destinationOfSymbolicLink(atPath: config.appendingPathComponent("settings.json").path)) != nil
+                   && installed.contains("statusLine") && installed.contains("a/b") && !installed.contains("a\\/b")
+                   && FileManager.default.fileExists(atPath: real.appendingPathComponent("settings.json.codexpeek-backup").path),
+                   "install must write through the symlink, keep slashes, and back up beside the real file")
+
+        // A signed-out agy asks `open` for a browser: that must be caught, not opened, and the run must end fast
+        func fakeAgy(_ body: String) throws -> [String: String] {
+            let url = dir.appendingPathComponent("agy-\(UUID().uuidString)")
+            try Data("#!/bin/sh\n\(body)\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+            return ["AGY_CLI_PATH": url.path, "PATH": "/usr/bin:/bin"]
+        }
+        let started = Date()
+        do {
+            _ = try await AntigravityStatusLine.fetchUsage(environment: fakeAgy("open https://accounts.google.com; sleep 30"), timeout: 20)
+            throw CodexUsageError.invalidResponse("signed-out agy should fail")
+        } catch AntigravityStatusLine.FetchError.notSignedIn {}
+        try expect(Date().timeIntervalSince(started) < 10, "the browser request should end the agy run immediately")
+        let wedged = Date()
+        do {
+            _ = try await AntigravityStatusLine.fetchUsage(environment: fakeAgy("sleep 30 & sleep 30"), timeout: 1)
+            throw CodexUsageError.invalidResponse("wedged agy should fail")
+        } catch AntigravityStatusLine.FetchError.failed {}
+        try expect(Date().timeIntervalSince(wedged) < 10, "the watchdog should kill a wedged agy")
     }
 
     private func testAntigravityUsage() async throws {

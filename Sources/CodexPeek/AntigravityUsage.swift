@@ -201,9 +201,11 @@ enum AntigravityStatusLine {
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 do {
-                    let output = try runUsage(executable, timeout: timeout)
+                    let output = try runUsage(executable, environment: environment, timeout: timeout)
                     guard let snapshot = try capture(quotaPayload(fromUsage: output)) else { throw Failure.rejected }
                     continuation.resume(returning: snapshot)
+                } catch let error as FetchError {
+                    continuation.resume(throwing: error)
                 } catch {
                     continuation.resume(throwing: FetchError.failed)
                 }
@@ -255,9 +257,13 @@ enum AntigravityStatusLine {
     }
 
     enum FetchError: LocalizedError {
-        case notFound, failed
+        case notFound, notSignedIn, failed
         var errorDescription: String? {
-            self == .notFound ? "Antigravity CLI (agy) not found" : "Could not read agy /usage"
+            switch self {
+            case .notFound: "Antigravity CLI (agy) not found"
+            case .notSignedIn: "Antigravity CLI is not signed in. Run agy to sign in, then retry."
+            case .failed: "Could not read agy /usage"
+            }
         }
     }
 
@@ -270,32 +276,77 @@ enum AntigravityStatusLine {
             .map { URL(fileURLWithPath: $0) }
     }
 
-    /// agy writes (and rotates) one log per run, so point it at a temp file and delete that afterwards.
-    /// Output goes to a file, not a pipe: a child agy spawns could hold a pipe open and block the read forever.
-    private static func runUsage(_ executable: URL, timeout: TimeInterval) throws -> Data {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("codexpeek-agy-\(UUID().uuidString)")
-        let logFile = base.appendingPathExtension("log"), outFile = base.appendingPathExtension("json")
-        defer {
-            try? FileManager.default.removeItem(at: logFile)
-            try? FileManager.default.removeItem(at: outFile)
+    /// agy writes (and rotates) one log per run, so point it all at a temp directory and delete that afterwards.
+    /// Output goes to files, not pipes: a child agy spawns could hold a pipe open and block the read forever.
+    /// A signed-out agy opens the Google login page in the browser, so its PATH starts with a fake `open` that
+    /// records the attempt and kills agy. That marks the run as "not signed in" instead of popping a browser.
+    private static func runUsage(_ executable: URL, environment: [String: String], timeout: TimeInterval) throws -> Data {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("codexpeek-agy-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let marker = dir.appendingPathComponent("browser-requested")
+        let shim = "#!/bin/sh\n: > '\(marker.path)'\nkill -9 $PPID 2>/dev/null\nexit 1\n"
+        for name in ["open", "xdg-open"] {
+            let url = dir.appendingPathComponent(name)
+            try Data(shim.utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         }
-        FileManager.default.createFile(atPath: outFile.path, contents: nil)
-        let output = try FileHandle(forWritingTo: outFile)
-        defer { try? output.close() }
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["-p", "/usage", "--output-format", "json", "--log-file", logFile.path]
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.standardOutput = output
-        try process.run()
-        // SIGKILL, not terminate(): a wedged agy ignoring SIGTERM would hang the fetch and its spinner forever.
-        let watchdog = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
+        let outFile = dir.appendingPathComponent("out.json"), errFile = dir.appendingPathComponent("err.txt")
+        let out = open(outFile.path, O_WRONLY | O_CREAT, 0o600), err = open(errFile.path, O_WRONLY | O_CREAT, 0o600)
+        defer { close(out); close(err) }
+        guard out >= 0, err >= 0 else { throw FetchError.failed }
+        var env = environment
+        env["PATH"] = dir.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        let status = try spawnAndWait(executable, ["-p", "/usage", "--output-format", "json", "--log-file", dir.appendingPathComponent("agy.log").path],
+                                             environment: env, stdout: out, stderr: err, timeout: timeout)
+        let output = (try? Data(contentsOf: outFile)) ?? Data()
+        let message = ((try? String(contentsOf: errFile, encoding: .utf8)) ?? "") + (String(data: output, encoding: .utf8) ?? "")
+        if fm.fileExists(atPath: marker.path) || (status != 0 && message.localizedCaseInsensitiveContains("authentication")) {
+            throw FetchError.notSignedIn
+        }
+        guard status == 0 else { throw FetchError.failed }
+        return output
+    }
+
+    /// Runs the child in its own process group so the timeout can SIGKILL agy and anything it spawned.
+    /// The child stays unreaped (`WNOWAIT`) until the watchdog is disarmed, so it can never signal a recycled PID.
+    private static func spawnAndWait(
+        _ executable: URL, _ arguments: [String], environment: [String: String],
+        stdout: Int32, stderr: Int32, timeout: TimeInterval
+    ) throws -> Int32 {
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, stdout, 1)
+        posix_spawn_file_actions_adddup2(&actions, stderr, 2)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        let argv = ([executable.path] + arguments).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        var pid: pid_t = 0
+        guard posix_spawn(&pid, executable.path, &actions, &attributes, argv, envp) == 0 else { throw FetchError.failed }
+
+        let gate = ExitGate()
+        // SIGKILL, not SIGTERM: a wedged agy ignoring SIGTERM would hang the fetch and its spinner forever.
+        let watchdog = DispatchWorkItem { gate.lock.withLock { if !gate.exited { kill(-pid, SIGKILL) } } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
-        process.waitUntilExit()
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
         watchdog.cancel()
-        guard process.terminationStatus == 0 else { throw FetchError.failed }
-        return try Data(contentsOf: outFile)
+        gate.lock.withLock { gate.exited = true }
+        var status: Int32 = -1
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        return status
+    }
+
+    private final class ExitGate: @unchecked Sendable {
+        let lock = NSLock()
+        var exited = false
     }
 
     private static func readCache(_ url: URL) -> Cache? {

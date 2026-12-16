@@ -51,11 +51,24 @@ enum ClaudeCodeStatusLine {
 
     static func capture(_ data: Data, at url: URL = cacheURL, now: Date = Date()) throws -> ClaudeCodeUsageSnapshot? {
         guard let incoming = try incomingWindows(data) else { return nil }
-        var stored = Cache(updatedAt: now, fiveHour: incoming.fiveHour, sevenDay: incoming.sevenDay, modelWeekly: incoming.modelWeekly)
+        let previous = try? readCache(url)
+        // An idle Claude Code session re-renders old rate limits, so a capture must not lower a reading within one window.
+        var stored = Cache(updatedAt: now, fiveHour: newer(incoming.fiveHour, previous?.fiveHour),
+                           sevenDay: newer(incoming.sevenDay, previous?.sevenDay), modelWeekly: incoming.modelWeekly)
         // The statusline never carries the model cap, so keep the last OAuth reading instead of erasing it.
-        if !incoming.reportsModelWeekly { stored.modelWeekly = (try? readCache(url))?.modelWeekly }
+        if !incoming.reportsModelWeekly { stored.modelWeekly = previous?.modelWeekly }
         try writeCache(stored, to: url)
         return snapshot(stored, now: now)
+    }
+
+    /// Usage only grows within one reset window, so a lower reading is stale; an earlier reset means a window that already rolled over.
+    private static func newer(_ incoming: Cache.Window?, _ previous: Cache.Window?) -> Cache.Window? {
+        // A window the capture omits stays omitted: inheriting it would stamp an old reading as fresh.
+        guard let incoming, let previous else { return incoming }
+        guard let reset = incoming.resetsAt, let known = previous.resetsAt else { return incoming }
+        if reset > known.addingTimeInterval(30) { return incoming }
+        if reset < known.addingTimeInterval(-30) { return previous }
+        return incoming.usedPercent >= previous.usedPercent ? incoming : previous
     }
 
     /// OAuth `/api/oauth/usage` JSON, normalized into the statusline cache shape before `capture`.
@@ -76,10 +89,12 @@ enum ClaudeCodeStatusLine {
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
         try installHelper(from: executableURL, to: helperURL)
         guard command != current.command else { return }
+        // A symlinked settings.json (dotfiles) must stay a symlink: write to its target, and keep the backup beside it.
+        let realSettingsURL = settingsURL.resolvingSymlinksInPath()
         if current.existed {
-            let backup = settingsURL.deletingLastPathComponent().appendingPathComponent("settings.json.codexpeek-backup")
+            let backup = realSettingsURL.deletingLastPathComponent().appendingPathComponent("settings.json.codexpeek-backup")
             if !FileManager.default.fileExists(atPath: backup.path) {
-                try FileManager.default.copyItem(at: settingsURL, to: backup)
+                try FileManager.default.copyItem(at: realSettingsURL, to: backup)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
             }
         }
@@ -88,9 +103,10 @@ enum ClaudeCodeStatusLine {
         if !(status["type"] is String) { status["type"] = "command" }
         status["command"] = command
         root["statusLine"] = status
-        try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-            .write(to: settingsURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        // ponytail: re-serialising sorts keys and drops comments/custom indentation; upgrade by patching just the statusLine text.
+        try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            .write(to: realSettingsURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realSettingsURL.path)
     }
 
     /// The statusline runs a private copy of the app, so refresh it after an upgrade; an old copy

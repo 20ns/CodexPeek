@@ -20,6 +20,13 @@ final class AuthFileWatcher {
         // Watch the parent to catch atomic replacements, but only notify for auth changes.
         fileDescriptor = open(watchedURL.deletingLastPathComponent().path, O_EVTONLY)
         guard fileDescriptor >= 0 else {
+            // The directory may not exist yet (provider not installed); look again later. stop() cancels this.
+            let retry = DispatchWorkItem { [weak self] in
+                self?.start(watching: watchedURL, onChange: onChange)
+                if self?.source != nil { onChange() } // the file may have appeared in the meantime
+            }
+            pendingNotification = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: retry)
             return
         }
 
