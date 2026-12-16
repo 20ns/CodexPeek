@@ -469,9 +469,11 @@ final class AntigravityTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             if let cached = index.sessions[file.path], cached.matches(file) {
                 session = cached.session
             } else {
-                session = try autoreleasepool {
-                    try parseTranscript(at: file.url, fallbackTimestamp: file.modifiedAt, catalog: pricingCatalog)
-                }
+                do {
+                    session = try autoreleasepool {
+                        try parseTranscript(at: file.url, fallbackTimestamp: file.modifiedAt, catalog: pricingCatalog)
+                    }
+                } catch { continue } // vanished or unreadable mid-scan: skip uncached, retry next time
                 index.sessions[file.path] = IndexedSessionUsage(file: file, session: session)
                 indexChanged = true
             }

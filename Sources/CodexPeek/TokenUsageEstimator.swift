@@ -47,7 +47,7 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         let now = Date()
         let weekCutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
         let last30DaysCutoff = now.addingTimeInterval(-30 * 24 * 60 * 60)
-        let files = try sessionLogFiles()
+        let (files, skippedCompressed) = sessionLogFiles()
         if let reused = memo.report(for: files, catalog: catalog, now: now) { return reused }
         var index = (try? indexStore?.load()) ?? TokenUsageSessionIndex()
         let currentPaths = Set(files.map(\.path))
@@ -65,9 +65,12 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             if let cached = index.sessions[file.path], cached.matches(file) {
                 session = cached.session
             } else {
-                session = try autoreleasepool(invoking: {
-                    try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt)
-                })
+                // A log deleted or compressed mid-scan must not sink the scan; skip it uncached and retry next time.
+                do {
+                    session = try autoreleasepool(invoking: {
+                        try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt)
+                    })
+                } catch { continue }
                 index.sessions[file.path] = IndexedSessionUsage(file: file, session: session)
                 indexChanged = true
             }
@@ -87,7 +90,10 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         report.allTime.topModel = allTimeTotalsByModel.max { lhs, rhs in lhs.value < rhs.value }?.key
         report.generatedAt = now
         report.historyIncludesAllRetainedSessions = true
-        report.history = TokenUsageHistory(buckets: allBuckets.sorted { $0.startedAt < $1.startedAt })
+        report.history = TokenUsageHistory(
+            buckets: allBuckets.sorted { $0.startedAt < $1.startedAt },
+            skippedCompressedLogs: skippedCompressed > 0 ? skippedCompressed : nil
+        )
         if indexChanged {
             try? indexStore?.save(index)
         }
@@ -95,7 +101,8 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         return report
     }
 
-    private func sessionLogFiles() throws -> [SessionLogFile] {
+    /// Also counts `.zst` logs left out because no zstd is installed.
+    private func sessionLogFiles() -> (files: [SessionLogFile], skippedCompressed: Int) {
         var files: [SessionLogFile] = []
         let archived = sessionsRootURL.deletingLastPathComponent().appendingPathComponent("archived_sessions", isDirectory: true)
         for root in [sessionsRootURL, archived] {
@@ -104,9 +111,9 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                 includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
-            for case let fileURL as URL in enumerator
-            where fileURL.pathExtension == "jsonl" || (LogLines.zstdURL != nil && fileURL.path.hasSuffix(".jsonl.zst")) {
-                let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "jsonl" || fileURL.path.hasSuffix(".jsonl.zst") {
+                // The file can vanish between listing and stat, e.g. when Codex compresses it.
+                guard let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { continue }
                 files.append(SessionLogFile(
                     url: fileURL,
                     path: fileURL.path,
@@ -118,7 +125,10 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
 
         // Skip an archive whose plain log still exists, e.g. while Codex is compressing it.
         let plain = Set(files.filter { $0.url.pathExtension == "jsonl" }.map(\.path))
-        return files.filter { $0.url.pathExtension != "zst" || !plain.contains(String($0.path.dropLast(4))) }
+        files = files.filter { $0.url.pathExtension != "zst" || !plain.contains(String($0.path.dropLast(4))) }
+        guard LogLines.zstdURL == nil else { return (files, 0) }
+        let readable = files.filter { $0.url.pathExtension != "zst" }
+        return (readable, files.count - readable.count)
     }
 
     private func add(
@@ -184,13 +194,15 @@ final class CodexTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                       let usage = info.totalTokenUsage,
                       usage.isConsistent,
                       usage != previousUsage {
-                let delta = usage.delta(since: previousUsage)
+                let previous = previousUsage
                 previousUsage = usage
                 let timestamp = entry.timestamp.flatMap(Formatters.parseISO8601) ?? fallbackTimestamp
                 // ponytail: copied fork rows retain timestamps; ordinal boundaries are needed if that format changes.
                 if let inheritedUsageCutoff, timestamp <= inheritedUsageCutoff { return }
+                // A fork's first total from a zero baseline is mostly inherited usage: record it, don't bill it as one request.
+                let fallback = previous == .zero && inheritedUsageCutoff != nil ? nil : usage.delta(since: previous)
                 guard includeUsage,
-                      let incrementalUsage = info.lastTokenUsage?.isConsistent == true ? info.lastTokenUsage : delta,
+                      let incrementalUsage = info.lastTokenUsage?.isConsistent == true ? info.lastTokenUsage : fallback,
                       incrementalUsage.totalTokens > 0 else { return }
 
                 let interval = Date(timeIntervalSince1970: floor(timestamp.timeIntervalSince1970 / 900) * 900)
@@ -454,7 +466,7 @@ struct TokenPricingCatalog: Sendable, Equatable {
     /// New models get base rates only; Fast mode stays unpriced and US residency uncharged until the built-in table learns them.
     func overlaid(_ feed: [String: PriceFeed.Rates]) -> TokenPricingCatalog {
         var merged = prices
-        for (id, rates) in feed {
+        for (id, rates) in feed.sorted(by: { $0.key < $1.key }) { // a base id sorts before its dated snapshots
             if var known = prices[id] {
                 let pairs = [(rates.input, known.inputPerMillion), (rates.cachedInput, known.cachedInputPerMillion), (rates.output, known.outputPerMillion)]
                 guard pairs.allSatisfy({ $0.0 * 5 >= $0.1 && $0.0 <= $0.1 * 5 }) else { continue }
@@ -462,7 +474,7 @@ struct TokenPricingCatalog: Sendable, Equatable {
                 known.cachedInputPerMillion = rates.cachedInput
                 known.outputPerMillion = rates.output
                 merged[id] = known
-            } else if price(for: id) == nil { // dated snapshots of known models keep the built-in rules
+            } else if Self.baseID(of: id, in: merged) == id { // dated snapshots of known models keep the base rules
                 merged[id] = Price(inputPerMillion: rates.input, cachedInputPerMillion: rates.cachedInput, outputPerMillion: rates.output,
                                    displayName: Self.humanDisplayName(for: id), fastModeUnpriced: true)
             }
@@ -473,7 +485,7 @@ struct TokenPricingCatalog: Sendable, Equatable {
     static func humanDisplayName(for rawID: String) -> String {
         let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return rawID }
-        var parts = trimmed.split(separator: "-").map(String.init)
+        var parts = trimmed.replacing(Self.datedSuffix, with: "").split(separator: "-").map(String.init)
         if parts.last?.lowercased() == "preview" || parts.last?.lowercased() == "latest" {
             parts.removeLast()
         }
@@ -484,13 +496,14 @@ struct TokenPricingCatalog: Sendable, Equatable {
             return ([version] + rest).joined(separator: " ")
         }
         if parts[0].lowercased() == "claude", parts.count >= 3 {
-            // Merge trailing numeric version parts like ["claude", "opus", "5", "5"] -> "Claude Opus 5.5"
-            var out = ["Claude", parts[1].capitalized]
-            let tail = Array(parts.dropFirst(2))
-            if tail.allSatisfy({ $0.allSatisfy(\.isNumber) && $0.count <= 2 }) {
-                out.append(tail.joined(separator: "."))
-            } else {
-                out.append(contentsOf: tail.map { $0.capitalized })
+            // Merge adjacent numeric version parts: claude-opus-5-5 -> "Claude Opus 5.5", claude-3-5-sonnet -> "Claude 3.5 Sonnet"
+            var out = ["Claude"]
+            for part in parts.dropFirst() {
+                if part.count <= 2, part.allSatisfy(\.isNumber), out.count > 1, out[out.count - 1].allSatisfy({ $0.isNumber || $0 == "." }) {
+                    out[out.count - 1] += "." + part
+                } else {
+                    out.append(part.capitalized)
+                }
             }
             return out.joined(separator: " ")
         }
@@ -635,12 +648,18 @@ struct TokenPricingCatalog: Sendable, Equatable {
         return lower
     }
 
+    private static var datedSuffix: Regex<Substring> { /-20[0-9]{2}(?:[0-9]{4}|-[0-9]{2}-[0-9]{2})?$/ }
+
     /// Dated snapshots share one history row and the base model's tier rules.
     func modelID(for model: String) -> String {
+        Self.baseID(of: model, in: prices)
+    }
+
+    private static func baseID(of model: String, in prices: [String: Price]) -> String {
         if prices[model] != nil { return model }
-        let id = Self.canonicalAntigravityModelID(model)
+        let id = canonicalAntigravityModelID(model)
         if prices[id] != nil { return id }
-        guard let date = id.firstMatch(of: /-20[0-9]{2}(?:[0-9]{4}|-[0-9]{2}-[0-9]{2})?$/) else { return model }
+        guard let date = id.firstMatch(of: datedSuffix) else { return model }
         let base = String(id[..<date.range.lowerBound])
         return prices[base] == nil ? model : base
     }
@@ -654,9 +673,14 @@ struct TokenPricingCatalog: Sendable, Equatable {
 enum LogLines {
     // ponytail: macOS ships no zstd decoder, so Codex's compressed `.jsonl.zst` logs need the zstd CLI
     // and are left out without it. Vendoring libzstd would drop that requirement.
-    static let zstdURL = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/opt/local/bin/zstd"]
-        .first(where: FileManager.default.isExecutableFile(atPath:))
-        .map { URL(fileURLWithPath: $0) }
+    // Resolved on every call so installing zstd while the app runs takes effect at the next scan.
+    static var zstdURL: URL? {
+        let home = NSHomeDirectory()
+        return ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/run/current-system/sw/bin", "\(home)/.local/bin", "\(home)/.nix-profile/bin"]
+            .map { "\($0)/zstd" }
+            .first(where: FileManager.default.isExecutableFile(atPath:))
+            .map { URL(fileURLWithPath: $0) }
+    }
 
     /// Calls `body` with each line containing any marker and its 1-based line number.
     /// Returns false when the log cannot be read, e.g. a `.zst` archive without zstd or a failed decompression.
@@ -828,11 +852,14 @@ struct TokenUsagePayload: Codable, Hashable {
         )
     }
 
+    private static let maxCounter = 1_000_000_000_000
+
     var isConsistent: Bool {
         let writes5 = cacheCreationInputTokens ?? 0
         let writes1 = cacheCreation1hInputTokens ?? 0
         let writes = cacheWriteInputTokens ?? 0
-        return inputTokens >= 0 && cachedInputTokens >= 0 && outputTokens >= 0 && reasoningOutputTokens >= 0
+        return totalTokens <= Self.maxCounter // keeps every sum downstream far from Int.max
+            && inputTokens >= 0 && cachedInputTokens >= 0 && outputTokens >= 0 && reasoningOutputTokens >= 0
             && writes5 >= 0 && writes1 >= 0 && writes >= 0
             && cachedInputTokens <= inputTokens && reasoningOutputTokens <= outputTokens
             && totalTokens >= inputTokens && totalTokens - inputTokens == outputTokens

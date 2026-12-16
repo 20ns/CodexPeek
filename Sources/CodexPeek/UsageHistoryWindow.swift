@@ -268,6 +268,7 @@ struct HistorySummary {
     var hasUnpriced = false
     var onlyUnpriced: Bool { hasUnpriced && spend == 0 }
     var hasLegacyStats = false
+    var skippedCompressedLogs = 0
     var creditShare: Int?
     var seat: HistorySeat?
     var updatedAt: Date?
@@ -322,6 +323,7 @@ enum HistoryContent {
             sources: reports.map(\.0),
             days: reports[0].1.daily.map { HistoryDay(day: $0.day) },
             hasLegacyStats: provider != .codex && inputs.claude?.legacyStats != nil,
+            skippedCompressedLogs: reports.compactMap { inputs.report($0.0)?.history?.skippedCompressedLogs }.reduce(0, +),
             updatedAt: reports.compactMap { inputs.report($0.0)?.generatedAt }.max()
         )
         var models: [HistoryModelRow] = []
@@ -1408,13 +1410,21 @@ private struct Footer: View {
     let summary: HistorySummary
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(note)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 12)
-            if let credit = summary.creditShare {
-                Text("\(credit)% of tokens on ChatGPT credits").lineLimit(1).fixedSize()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(note)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 12)
+                if let credit = summary.creditShare {
+                    Text("\(credit)% of tokens on ChatGPT credits").lineLimit(1).fixedSize()
+                }
+            }
+            if summary.skippedCompressedLogs > 0 {
+                let count = summary.skippedCompressedLogs
+                Text("\(count) compressed Codex log\(count == 1 ? "" : "s") skipped — install zstd (brew install zstd) to include them.")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
         .font(.system(size: 11))
