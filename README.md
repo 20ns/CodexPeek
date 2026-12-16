@@ -1,58 +1,115 @@
 <p align="center">
-  <img src="AppResources/AppLogo.svg" alt="CodexPeek icon" width="88">
+  <img src="AppResources/AppLogo.svg" alt="CodexPeek icon" width="112">
 </p>
 
 <h1 align="center">CodexPeek</h1>
 
-<p align="center">Codex, Claude Code and Antigravity usage in your macOS menu bar.</p>
-
 <p align="center">
-  macOS 14+ · Swift 6<br>
-  <a href="#install">Install</a> ·
-  <a href="Docs/USAGE.md">Data and estimates</a> ·
-  <a href="https://github.com/20ns/CodexPeek/issues">Report a bug</a>
+  Your Codex, Claude Code and Antigravity limits in the macOS menu bar.<br>
+  See how much of each 5-hour and weekly window is left, when it resets, and what your usage would cost at API prices.
 </p>
 
 <p align="center">
+  <a href="https://github.com/20ns/CodexPeek/releases/latest/download/CodexPeek.dmg"><b>Download for macOS</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-it-compares">Compare</a> ·
+  <a href="Docs/USAGE.md">How the numbers work</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/20ns/CodexPeek/releases/latest"><img src="https://img.shields.io/github/v/release/20ns/CodexPeek?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-black" alt="Universal binary">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/20ns/CodexPeek" alt="MIT licence"></a>
   <a href="https://github.com/20ns/CodexPeek/actions/workflows/ci.yml"><img src="https://github.com/20ns/CodexPeek/actions/workflows/ci.yml/badge.svg" alt="Build and self-tests"></a>
 </p>
 
-CodexPeek tracks your 5-hour and weekly limits, current usage, and reset times. Open Usage History for token counts and API-equivalent cost estimates by model.
-
-The menu uses SwiftUI in a native popover, and the history window uses Swift Charts. There are no package dependencies, and the Codex helper runs only when needed.
-
 <p align="center">
-  <img src="Docs/Images/main.png" alt="CodexPeek All view showing 5-hour and weekly usage for Codex, Claude Code and Antigravity, with plan badges and API-equivalent cost estimates" width="346">
-  <img src="Docs/Images/codex.png" alt="CodexPeek Codex tab showing the account, 5-hour and weekly windows with reset times and pace, and 7-day, 30-day and all-time estimates" width="346">
+  <img src="Docs/Images/main.png" alt="CodexPeek's All view: 5-hour and weekly bars for Codex, Claude Code and Antigravity, with plan badges, reset countdowns and API-equivalent cost" width="346">
+  <img src="Docs/Images/codex.png" alt="CodexPeek's Codex tab: account, 5-hour and weekly windows with reset times and pace, and 7-day, 30-day and all-time estimates" width="346">
 </p>
+
+## Why CodexPeek
+
+If you pay for ChatGPT, Claude or Google AI plans and code with their agents, you keep running into the same questions. How close am I to the weekly limit? When does the 5-hour window reset? Can I start a long task now, or should I switch tools?
+
+CodexPeek answers them from the menu bar.
+
+- **Nothing to set up.** It reuses the logins your CLIs already have. No API keys, no browser cookies, no Full Disk Access.
+- **All three agents in one place.** Codex, Claude Code and Antigravity sit side by side, including per-model limits like Claude's Fable and Antigravity's Gemini Argon.
+- **A pace mark on weekly bars.** If your usage is left of the mark, you can afford to go faster before the reset.
+- **What your plan is worth.** Usage History charts tokens and API-equivalent dollars per model over 7 days, 30 days or everything in your local logs.
+- **Small and private.** Native Swift and SwiftUI, no third-party dependencies, no analytics. Everything is read and computed on your Mac.
 
 ## What you can see
 
-- **Codex:** 5-hour and weekly usage, reset countdowns, Spark limits when available, your active account and plan, and account switching from the menu.
-- **Claude Code:** 5-hour and weekly usage, your plan, and per-model weekly limits such as Fable's.
-- **Antigravity:** 5-hour and weekly quota for Gemini and Claude / GPT models, the separate Gemini Argon limit, and your Google AI plan.
-- **Views:** Top tabs for each service's weekly usage, plus an All view combining every service.
-- **Menu-bar icon:** Your chosen primary service, with other services optional.
-- **Pace mark:** A marker on weekly bars. Staying below it means you can burn faster before the reset.
-- **Token history:** Scroll through every model's token count and estimated cost, including GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol. History includes archived Codex sessions and Claude subagent logs.
-- **Cost estimates:** Codex, Claude Code, Antigravity, or combined history with API-equivalent estimates for the last 7 days, 30 days, and all retained logs.
+- **Codex.** 5-hour and weekly usage, reset countdowns, Spark limits when available, plan, and switching between several Codex accounts.
+- **Claude Code.** 5-hour and weekly usage, plan (Pro, Max 5x, Max 20x), and per-model weekly limits.
+- **Antigravity.** 5-hour and weekly quota for Gemini and Claude / GPT models, the separate Gemini Argon limit, and your Google AI plan.
+- **Menu-bar icon.** A gauge for the service you pick as primary.
+- **Usage History.** Stacked daily charts by service, every model's token count and estimated cost, and Codex, Claude Code, Antigravity or combined views.
 
-Usage refreshes every five minutes. Use the refresh button at the top right of the menu to update immediately.
-
-Launch at Login is available in the app menu.
-
-Dollar amounts estimate what recorded tokens would cost at API rates, not your subscription bill. Missing logs and unknown model prices can leave gaps.
+Limits refresh every five minutes, and the refresh button in the menu updates them immediately.
 
 ## Install
 
-Build from source for now. There are no published downloads on the [releases page](https://github.com/20ns/CodexPeek/releases) yet.
+1. [Download CodexPeek.dmg](https://github.com/20ns/CodexPeek/releases/latest/download/CodexPeek.dmg) and drag CodexPeek into Applications.
+2. Open it. CodexPeek isn't notarized yet, so macOS blocks the first launch.
+3. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to CodexPeek. You only do this once.
 
-Requirements:
+If you prefer the terminal, this does the same as step 3:
 
-- macOS 14 or later and a Swift 6 toolchain.
-- Sign-in for each service you use: the Codex CLI for Codex, a Claude Code account for Claude, and the Antigravity CLI (`agy`) for Antigravity quota.
+```sh
+xattr -dr com.apple.quarantine /Applications/CodexPeek.app
+```
 
-Clone and build:
+CodexPeek lives in the menu bar and has no Dock icon. On first launch it turns on the services it finds on your Mac. The settings button at the bottom of the menu changes which services show, which one drives the menu-bar icon, and Launch at Login.
+
+### What each service needs
+
+| Service | Needs |
+| --- | --- |
+| Codex | The [Codex CLI](https://github.com/openai/codex), signed in with `codex login` |
+| Claude Code | [Claude Code](https://claude.com/claude-code), signed in |
+| Antigravity | The `agy` CLI, signed in |
+
+Codex compresses older session logs. To include them in Usage History, install `zstd` (`brew install zstd`).
+
+If CodexPeek can't find `codex`, start it with `CODEX_CLI_PATH=/path/to/codex`.
+
+## How it compares
+
+There are good tools in this space already. CodexPeek is the focused one: three agents, live limits, and cost history, with nothing to configure. Here's an honest look as of December 2026.
+
+| | CodexPeek | [CodexBar](https://github.com/steipete/CodexBar) | [ClaudeBar](https://github.com/tddworks/ClaudeBar) | [Claude Usage Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker) | [ccusage](https://github.com/ccusage/ccusage) |
+| --- | --- | --- | --- | --- | --- |
+| What it tracks | Codex, Claude Code, Antigravity | 100+ providers | About 30 providers | Claude, Codex | Local logs from about 20 CLIs |
+| Live 5-hour and weekly limits | Yes | Yes | Yes | Yes | No, estimates from logs |
+| Token and dollar history per model | Charts for all three services | Cost scans for Codex and Claude | Daily cost cards, mostly Claude | API spend charts | Tables |
+| Browser cookies or API keys | Never | Optional, needed for some providers | Some providers | Optional | No |
+| App | macOS 14+ menu bar | macOS 14+ menu bar, Linux | macOS 15+ menu bar | macOS 13+ menu bar | CLI |
+| Install | DMG | Homebrew, DMG | Homebrew, DMG | Homebrew, zip, Nix | `npx` |
+| Notarized builds | Not yet | Yes | Yes | Yes | n/a |
+| Licence | MIT | MIT | Apache-2.0 | MIT | MIT |
+
+**Pick CodexBar or ClaudeBar** if you use many providers, or want notifications, widgets, auto-updates and notarized builds. Both are mature and well maintained.
+
+**Pick ccusage** if you want scriptable reports in the terminal.
+
+**Pick CodexPeek** if Codex, Claude Code and Antigravity are what you use, and you want their real limits and a per-model cost history in a small native app that never asks for a key or a cookie.
+
+## Where the data comes from
+
+- **Codex limits.** CodexPeek starts `codex app-server` for each refresh, reads your account and rate-limit windows, and stops it. If that fails, it falls back to local session data and marks the result as an estimate.
+- **Claude limits.** Fetched from Anthropic's usage endpoint with the credentials Claude Code already saved. Credentials stay in memory and go only to Anthropic. The endpoint isn't a documented public API, so a change on Anthropic's side may need an app update.
+- **Antigravity limits.** Read from `agy /usage`, which uses no tokens. CodexPeek runs it only after local Antigravity activity, after a quota reset, or once an hour.
+- **History and costs.** Parsed from local session logs. Prices come from a built-in table, updated daily from [LiteLLM's public price list](https://github.com/BerriAI/litellm). Dollar amounts estimate API-equivalent value, not your subscription bill.
+
+[How the numbers work](Docs/USAGE.md) covers accounts, credentials, refresh timing, pricing caveats and the optional Claude status-line bridge.
+
+## Build from source
+
+You need macOS 14 or later and a Swift 6 toolchain (Xcode or the Command Line Tools).
 
 ```sh
 git clone https://github.com/20ns/CodexPeek.git
@@ -61,34 +118,7 @@ cd CodexPeek
 open .build/CodexPeek.app
 ```
 
-To use Launch at Login, move `CodexPeek.app` from `.build` into `/Applications` and open it from there.
-
-CodexPeek looks for `codex` on `PATH` and in common Homebrew and user install directories. To use another location, set `CODEX_CLI_PATH` when launching it:
-
-```sh
-CODEX_CLI_PATH=/path/to/codex .build/CodexPeek.app/Contents/MacOS/CodexPeek
-```
-
-The build scripts produce an unsigned app. If macOS blocks it, allow it in System Settings > Privacy & Security, then open it again. Signed and notarized releases are still planned.
-
-## Where the data comes from
-
-- **Codex limits:** Read via the local `codex app-server` protocol. CodexPeek starts a process for each refresh and stops it afterward. If that fails, it falls back to local session data or a saved snapshot and marks the result as an estimate.
-- **Claude limits:** Fetched from Anthropic's usage endpoint using your existing Claude Code credentials. An optional status-line bridge can update readings between refreshes. This endpoint is not a documented public API, so changes to it may require an app update.
-- **Antigravity limits:** Read from the `agy` CLI's local `/usage` command, which uses no tokens. CodexPeek runs it only after local Antigravity activity, after a quota reset, or once an hour, keeping it current when you use Antigravity through the app or ACP.
-- **Token history and cost estimates:** Parsed on your Mac from local session logs, including Antigravity app, CLI and ACP transcripts. Unchanged files are cached between scans.
-
-See [data and estimates](Docs/USAGE.md) for account behavior, credential handling, refresh timing, pricing caveats, and the Claude status-line setup.
-
-## Development
-
-Run the app without packaging it:
-
-```sh
-swift run CodexPeek
-```
-
-Run the built-in checks:
+Run the checks:
 
 ```sh
 swift run CodexPeek --self-test
@@ -96,33 +126,12 @@ swift run CodexPeek --self-test
 ./Scripts/check_refresh_cadence.sh
 ```
 
-App builds go to `.build/CodexPeek.app`. Package a ZIP or DMG:
-
-```sh
-./Scripts/build_release.sh
-./Scripts/build_dmg.sh
-```
-
-Both scripts run the self-tests first, then write `dist/CodexPeek.zip` and `dist/CodexPeek.dmg`. See the [release checklist](Docs/RELEASE.md) for publishing steps.
-
-| Path | Contents |
-| --- | --- |
-| [Sources/CodexPeek](Sources/CodexPeek) | App, usage readers, history, and self-tests |
-| [AppResources](AppResources) | App metadata and icon |
-| [Scripts](Scripts) | Builds and regression checks |
+`./Scripts/build_release.sh` runs the self-test and writes `dist/CodexPeek.zip` and `dist/CodexPeek.dmg`. Pushing a version bump to `main` publishes a GitHub release automatically. See the [release checklist](Docs/RELEASE.md).
 
 ## Contributing
 
-Bug reports and pull requests are welcome.
+Bug reports and pull requests are welcome. Please include your macOS version and steps to reproduce, and remove account details and tokens from anything you share. Keep pull requests small, reuse native controls and existing helpers, avoid new dependencies, and run the checks above first.
 
-When reporting a bug:
+## Licence
 
-- Include your macOS version, how you installed CodexPeek, and the steps to reproduce the problem.
-- Remove account details and tokens from anything you share.
-
-When opening a pull request:
-
-- Keep changes small.
-- Reuse native controls and existing helpers.
-- Avoid new dependencies where possible.
-- Run the checks above before opening a PR.
+[MIT](LICENSE)

@@ -3,7 +3,6 @@ set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 APP_NAME="CodexPeek"
-BUILD_DIR="$ROOT_DIR/.build/release"
 APP_DIR="$ROOT_DIR/.build/${APP_NAME}.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -11,7 +10,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
 MASTER_ICON_PNG="$ROOT_DIR/.build/AppIcon-1024.png"
 
-for tool in swift qlmanage sips iconutil; do
+for tool in swift qlmanage sips iconutil codesign; do
   command -v "$tool" >/dev/null || {
     echo "Missing required tool: $tool" >&2
     exit 1
@@ -19,7 +18,10 @@ for tool in swift qlmanage sips iconutil; do
 done
 
 cd "$ROOT_DIR"
-swift build -c release
+# Universal, so the same download runs on Apple Silicon and Intel Macs.
+ARCHS=(--arch arm64 --arch x86_64)
+swift build -c release "${ARCHS[@]}"
+BUILD_DIR=$(swift build -c release "${ARCHS[@]}" --show-bin-path)
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
@@ -54,5 +56,10 @@ if [[ ! -f "$RESOURCES_DIR/AppIcon.icns" ]]; then
 fi
 
 chmod +x "$MACOS_DIR/$APP_NAME"
+
+# Ad-hoc sign the whole bundle. Without a sealed signature, a downloaded copy is reported as "damaged".
+BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$CONTENTS_DIR/Info.plist")
+codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_DIR"
+codesign --verify --strict "$APP_DIR"
 
 echo "Built $APP_DIR"

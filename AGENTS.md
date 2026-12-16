@@ -17,5 +17,5 @@ open /Applications/CodexPeek.app
 
 ## Shipping
 
-- Bump `CFBundleShortVersionString` and `CFBundleVersion` in `AppResources/Info.plist`, and add a short entry to `Docs/RELEASE.md`.
+- Bump `CFBundleShortVersionString` and `CFBundleVersion` in `AppResources/Info.plist`, and add a short `## <version>` entry to `Docs/RELEASE.md`. Pushing that to `main` makes CI publish the GitHub release with those notes.
 - Commit messages follow the existing style, e.g. "Fix X, add Y, ship 1.0.15".

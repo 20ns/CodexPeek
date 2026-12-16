@@ -1,6 +1,5 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect width="1024" height="1024" fill="#E7E7E7"/>
-  <defs>
+    <defs>
     <linearGradient id="bubble" x1="228" y1="268" x2="836" y2="812" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#93ED64"/>
       <stop offset="0.48" stop-color="#57CFE1"/>
@@ -19,9 +18,18 @@
       <feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_1_1"/>
       <feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_1_1" result="shape"/>
     </filter>
+    <linearGradient id="tile" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F3F4F7"/>
+      <stop offset="1" stop-color="#D5D9E0"/>
+    </linearGradient>
+    <filter id="tileShadow" x="60" y="80" width="904" height="904" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="14"/></filter>
   </defs>
 
-  <path d="M280 314C280 272.026 314.026 238 356 238H729C770.974 238 805 272.026 805 314V626C805 723.754 725.754 803 628 803H461.825L384.841 862.565C369.039 874.79 346 863.528 346 843.552V801.577C271.108 794.405 213 730.998 213 654V439C213 369.412 269.412 313 339 313H280V314Z" fill="url(#bubble)"/>
+  <rect x="100" y="112" width="824" height="824" rx="185" fill="#000" fill-opacity="0.18" filter="url(#tileShadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+  <g transform="translate(88 78) scale(0.78)">
+
+  <path d="M213 338C213 282.772 257.772 238 313 238H729C770.974 238 805 272.026 805 314V626C805 723.754 725.754 803 628 803H461.825L384.841 862.565C369.039 874.79 346 863.528 346 843.552V801.577C271.108 794.405 213 730.998 213 654V338Z" fill="url(#bubble)"/>
 
   <rect x="251" y="421" width="518" height="116" rx="58" fill="#F7F7F7"/>
   <rect x="285" y="446" width="457" height="66" rx="33" fill="url(#track)"/>
@@ -32,4 +40,5 @@
 
   <path d="M764 266C764 325.96 716.248 374.72 656 374.72C714.968 374.72 762.56 422.824 762.56 481.92C762.56 422.824 810.152 374.72 869.12 374.72C810.152 374.72 762.56 326.616 762.56 267.52C762.56 267.016 762.557 266.517 762.551 266.022C762.545 266.519 762.542 267.018 762.542 267.52C762.542 326.613 714.957 374.72 656 374.72C716.248 374.72 764 325.96 764 266Z" fill="#F7F7F7"/>
   <path d="M825.5 281C825.5 309.995 802.495 333.5 773.5 333.5C801.633 333.5 824.375 356.428 824.375 384.75C824.375 356.428 847.117 333.5 875.25 333.5C847.117 333.5 824.375 310.572 824.375 282.25C824.375 281.828 824.378 281.411 824.385 281C824.392 281.411 824.395 281.828 824.395 282.25C824.395 310.572 801.645 333.5 773.5 333.5C802.495 333.5 825.5 309.995 825.5 281Z" fill="#55CBE4"/>
+  </g>
 </svg>

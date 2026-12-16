@@ -73,42 +73,18 @@
 - Add a separate orange Claude Code section with independent refresh, connection, and stale-data states.
 - Clamp unusually large usage percentages without integer overflow.
 
-## Packaging
+## Publishing a release
 
-Build local release artifacts:
+1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in `AppResources/Info.plist`.
+2. Add a `## <version>` section at the top of this file.
+3. Push to `main`.
 
-```bash
-./Scripts/build_release.sh
-./Scripts/build_dmg.sh
-```
+CI runs the checks, builds a universal, ad-hoc signed `CodexPeek.dmg` and `CodexPeek.zip`, and publishes them as release `v<version>` with that section as the notes. A push whose version already has a release only builds.
 
-Outputs:
-- `dist/CodexPeek.zip`
-- `dist/CodexPeek.dmg`
+Build the same files locally with `./Scripts/build_release.sh`. They land in `dist/`.
 
-## Unsigned Public Release
+## First launch of an unsigned build
 
-Current releases are unsigned and not notarized.
+Releases are ad-hoc signed but not notarized, so macOS blocks the first launch. The README and release notes tell users to open System Settings > Privacy & Security and click Open Anyway, or to run `xattr -dr com.apple.quarantine /Applications/CodexPeek.app`. Right-click > Open no longer bypasses Gatekeeper on macOS 15 and later.
 
-That means users may see the standard macOS "unidentified developer" warning on first launch. Public release notes and the README should tell users to:
-
-1. Move `CodexPeek.app` into `/Applications`
-2. Right-click `CodexPeek.app`
-3. Choose `Open`
-4. Confirm `Open`
-
-If needed, they can also allow the app in `System Settings > Privacy & Security`.
-
-## Public Release Checklist
-
-- Run `swift run CodexPeek --self-test`
-- Build `.zip` and `.dmg`
-- Confirm the `/Applications` install launches correctly
-- Verify launch-at-login from the installed copy
-- Confirm the unsigned first-launch instructions in the README are accurate
-- Update README screenshots if needed
-- Tag and publish a GitHub release
-
-## Signing / Notarization
-
-This repo currently builds unsigned local artifacts. For a smoother public macOS install flow later, the next step is Apple code signing and notarization.
+Notarization needs a paid Apple Developer account. With one, add `codesign --options runtime` with a Developer ID and a `notarytool submit --wait` step to CI.

@@ -1,14 +1,20 @@
 name: CI
 
+# Every push and PR builds and tests the app. A push to main whose
+# CFBundleShortVersionString has no matching tag yet also publishes a release,
+# using that version's section of Docs/RELEASE.md as the notes.
 on:
   push:
     branches:
       - main
-      - "codex/**"
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  macos-build:
+  build:
     runs-on: macos-latest
 
     steps:
@@ -20,23 +26,42 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Self-test
-        run: swift run CodexPeek --self-test
+      - name: Regression checks
+        run: |
+          ./Scripts/check_auth_watcher.sh
+          ./Scripts/check_refresh_cadence.sh
 
-      - name: Build app
-        run: ./Scripts/build_app.sh
-
-      - name: Build zip
+      - name: Self-test, build zip and dmg
         run: ./Scripts/build_release.sh
 
-      - name: Build dmg
-        run: ./Scripts/build_dmg.sh
-
-      - name: Upload artifacts
+      - name: Upload build
         uses: actions/upload-artifact@v4
         with:
-          name: codexpeek-artifacts
-          path: |
-            .build/CodexPeek.app
-            dist/CodexPeek.zip
-            dist/CodexPeek.dmg
+          name: CodexPeek
+          path: dist/
+
+      - name: Publish release for a new version
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" AppResources/Info.plist)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is already released."
+            exit 0
+          fi
+          awk -v v="## $version" '$0 == v {found=1; next} found && /^## / {exit} found' Docs/RELEASE.md > notes.md
+          if [[ ! -s notes.md ]]; then
+            echo "Docs/RELEASE.md has no '## $version' section." >&2
+            exit 1
+          fi
+          cat >> notes.md <<'EOF'
+
+          ### Install
+
+          Download `CodexPeek.dmg`, drag CodexPeek to Applications and open it. It runs in the menu bar and works on Apple Silicon and Intel Macs with macOS 14 or later.
+
+          The app is not notarized yet, so macOS blocks the first launch. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to CodexPeek, then confirm. You only need to do this once.
+          EOF
+          gh release create "v$version" dist/CodexPeek.dmg dist/CodexPeek.zip \
+            --title "CodexPeek $version" --notes-file notes.md --target "$GITHUB_SHA"
