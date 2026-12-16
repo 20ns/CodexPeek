@@ -66,6 +66,32 @@ jobs:
           Download `FuelPeek.dmg`, drag FuelPeek to Applications and open it. It runs in the menu bar and works on Apple Silicon and Intel Macs with macOS 14 or later.
 
           The app is not notarized yet, so macOS blocks the first launch. Open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to FuelPeek, then confirm. You only need to do this once.
+
+          Or install with Homebrew, which skips that prompt: `brew install --cask 20ns/tap/fuelpeek`
           EOF
           gh release create "v$version" dist/FuelPeek.dmg dist/FuelPeek.zip \
             --title "FuelPeek $version" --notes-file notes.md --target "$GITHUB_SHA"
+
+      # Idempotent, so a failed run can be re-run after the release exists.
+      - name: Update Homebrew cask
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+          GIT_SSH_COMMAND: ssh -o StrictHostKeyChecking=accept-new
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" AppResources/Info.plist)
+          eval "$(ssh-agent -s)" >/dev/null
+          ssh-add - <<< "$TAP_DEPLOY_KEY"
+          git clone -q git@github.com:20ns/homebrew-tap.git tap
+          if grep -q "version \"$version\"" tap/Casks/fuelpeek.rb; then
+            echo "The cask is already at $version."
+            exit 0
+          fi
+          # Hash the published dmg, not this run's rebuild: dmg bytes differ between builds.
+          gh release download "v$version" -p FuelPeek.dmg -D released
+          sha=$(shasum -a 256 released/FuelPeek.dmg | cut -d ' ' -f 1)
+          sed -i '' -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" tap/Casks/fuelpeek.rb
+          git -C tap -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qam "fuelpeek $version"
+          git -C tap push -q

@@ -53,7 +53,19 @@ FuelPeek answers them from the menu bar.
 
 Limits refresh every five minutes, and the refresh button in the menu updates them immediately.
 
+<p align="center">
+  <img src="Docs/Images/history.png" alt="FuelPeek's Usage History window: API-equivalent value for the last 7 days, a stacked daily chart by service, cost by model, and a cost breakdown with prompt cache savings" width="720">
+</p>
+
 ## Install
+
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask 20ns/tap/fuelpeek
+```
+
+Or download it yourself:
 
 1. [Download FuelPeek.dmg](https://github.com/20ns/FuelPeek/releases/latest/download/FuelPeek.dmg) and drag FuelPeek into Applications.
 2. Open it. FuelPeek isn't notarized yet, so macOS blocks the first launch.
@@ -61,7 +73,7 @@ Limits refresh every five minutes, and the refresh button in the menu updates th
 
 Coming from CodexPeek? Quit it and delete `CodexPeek.app` from Applications. FuelPeek keeps your settings and accounts. Turn Launch at Login on again if you used it.
 
-If you prefer the terminal, this does the same as step 3:
+The Homebrew install skips that prompt. For a manual download, this also does the same as step 3:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/FuelPeek.app
@@ -94,7 +106,7 @@ There are good tools in this space already. FuelPeek is the focused one: three a
 | Token and dollar history per model | Charts for all three services | Cost scans for Codex and Claude | Daily cost cards, mostly Claude | API spend charts | Tables |
 | Browser cookies or API keys | Never | Optional, needed for some providers | Some providers | Optional | No |
 | App | macOS 14+ menu bar | macOS 14+ menu bar, Linux | macOS 15+ menu bar | macOS 13+ menu bar | CLI |
-| Install | DMG | Homebrew, DMG | Homebrew, DMG | Homebrew, zip, Nix | `npx` |
+| Install | Homebrew, DMG | Homebrew, DMG | Homebrew, DMG | Homebrew, zip, Nix | `npx` |
 | Notarized builds | Not yet | Yes | Yes | Yes | n/a |
 | Licence | MIT | MIT | Apache-2.0 | MIT | MIT |
 

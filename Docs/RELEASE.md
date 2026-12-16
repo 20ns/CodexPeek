@@ -97,7 +97,7 @@ This is the first published build since 1.0.14. It also includes 1.0.15 to 1.0.1
 2. Add a `## <version>` section at the top of this file.
 3. Push to `main`.
 
-CI runs the checks, builds a universal, ad-hoc signed `FuelPeek.dmg` and `FuelPeek.zip`, and publishes them as release `v<version>` with that section as the notes. A push whose version already has a release only builds.
+CI runs the checks, builds a universal, ad-hoc signed `FuelPeek.dmg` and `FuelPeek.zip`, and publishes them as release `v<version>` with that section as the notes. It then points the [Homebrew cask](https://github.com/20ns/homebrew-tap) at the new dmg, using the `TAP_DEPLOY_KEY` secret (a write deploy key on the tap repo). A push whose version already has a release only builds.
 
 Build the same files locally with `./Scripts/build_release.sh`. They land in `dist/`.
 
