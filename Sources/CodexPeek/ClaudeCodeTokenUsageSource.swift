@@ -63,9 +63,12 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
             if let cached = index.sessions[file.path], cached.matches(file) {
                 session = cached.session
             } else {
-                session = try autoreleasepool {
-                    try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt, catalog: pricingCatalog)
-                }
+                // A log deleted or unreadable mid-scan must not sink the scan; skip it uncached and retry next time.
+                do {
+                    session = try autoreleasepool {
+                        try sessionUsage(from: file.url, fallbackTimestamp: file.modifiedAt, catalog: pricingCatalog)
+                    }
+                } catch { continue }
                 index.sessions[file.path] = IndexedSessionUsage(file: file, session: session)
                 indexChanged = true
             }
@@ -141,17 +144,16 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return []
         }
-        var enumerationError: Error?
         guard let enumerator = fileManager.enumerator(
             at: projectsRootURL,
             includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles],
-            errorHandler: { _, error in enumerationError = error; return false }
+            errorHandler: { _, _ in true } // skip an unreadable directory, keep the rest
         ) else { throw CocoaError(.fileReadUnknown) }
 
         var files: [SessionLogFile] = []
         for case let fileURL as URL in enumerator where fileURL.pathExtension == "jsonl" {
-            let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { continue }
             files.append(SessionLogFile(
                 url: fileURL,
                 path: fileURL.path,
@@ -159,7 +161,6 @@ final class ClaudeCodeTokenUsageSource: TokenUsageSource, @unchecked Sendable {
                 modifiedAt: values.contentModificationDate ?? .distantPast
             ))
         }
-        if let enumerationError { throw enumerationError }
         return files.sorted { $0.path < $1.path }
     }
 

@@ -15,6 +15,8 @@ struct SelfTestRunner {
         try testTokenUsageHistory()
         try testArchivedAndLongContextUsage()
         try testTokenCounterResetAndFork()
+        try testScanSurvivesBadInput()
+        try testFeedSnapshotsAndHistoryStoreRecovery()
         try testClaudeCodeUsage()
         try await testClaudeOAuthUsage()
         try testClaudeCredentials()
@@ -22,7 +24,7 @@ struct SelfTestRunner {
         try testClaudeCodeTokenHistory()
         try testPriceFeed()
         try testLegacyClaudeBackfill()
-        try testUsageComparisons()
+        try testAllowanceYield()
         try testSubscriptionValue()
         try testPlanUsageHistoryStore()
         try testSessionLogFallback()
@@ -305,6 +307,63 @@ struct SelfTestRunner {
         try Data(fork.utf8).write(to: root.appendingPathComponent("fork.jsonl"))
         report = try CodexTokenUsageSource(sessionsRootURL: root).usageReport()
         try expect(report.allTime.totalTokens == 260, "fork should add only its own 40 tokens")
+    }
+
+    private func testScanSurvivesBadInput() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("locked").path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("locked"), withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        func event(_ total: Int, last: Int? = nil) -> String {
+            let latest = last.map { ",\"last_token_usage\":{\"input_tokens\":\($0),\"cached_input_tokens\":0,\"output_tokens\":0,\"reasoning_output_tokens\":0,\"total_tokens\":\($0)}" } ?? ""
+            return "{\"timestamp\":\"\(stamp)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":\(total),\"cached_input_tokens\":0,\"output_tokens\":0,\"reasoning_output_tokens\":0,\"total_tokens\":\(total)}\(latest)}}}"
+        }
+        let context = "{\"timestamp\":\"\(stamp)\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6-sol\"}}"
+        func write(_ lines: [String], _ name: String) throws {
+            try Data(lines.joined(separator: "\n").utf8).write(to: root.appendingPathComponent(name))
+        }
+        try write([context, event(50, last: 50)], "good.jsonl")
+        // Counters near Int.max must be rejected, not summed into a trap.
+        try write([context, event(5_000_000_000_000_000_000, last: 5_000_000_000_000_000_000)], "huge-a.jsonl")
+        try write([context, event(5_000_000_000_000_000_000, last: 5_000_000_000_000_000_000)], "huge-b.jsonl")
+        // A fork whose first row has no last_token_usage only establishes a baseline.
+        try write(["{\"timestamp\":\"\(stamp)\",\"type\":\"session_meta\",\"payload\":{\"forked_from_id\":\"parent\"}}", context, event(26_000_000)], "fork.jsonl")
+        // A log deleted between listing and reading leaves a dangling path.
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("gone.jsonl"), withDestinationURL: root.appendingPathComponent("nowhere"))
+        let codex = try CodexTokenUsageSource(sessionsRootURL: root).usageReport()
+        try expect(codex.allTime.totalTokens == 50, "bad Codex logs must be skipped without losing good ones")
+
+        let projects = root.appendingPathComponent("projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: projects.appendingPathComponent("p"), withIntermediateDirectories: true)
+        let claudeLine = "{\"type\":\"assistant\",\"timestamp\":\"\(stamp)\",\"requestId\":\"r\",\"message\":{\"id\":\"m\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}"
+        try Data(claudeLine.utf8).write(to: projects.appendingPathComponent("p/s.jsonl"))
+        try FileManager.default.createSymbolicLink(at: projects.appendingPathComponent("p/gone.jsonl"), withDestinationURL: root.appendingPathComponent("nowhere"))
+        try FileManager.default.createDirectory(at: projects.appendingPathComponent("locked"), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: projects.appendingPathComponent("locked").path)
+        let claude = try ClaudeCodeTokenUsageSource(projectsRootURL: projects).usageReport()
+        try expect(claude.allTime.totalTokens == 10, "bad Claude logs and folders must be skipped")
+    }
+
+    private func testFeedSnapshotsAndHistoryStoreRecovery() throws {
+        let feed = ["gpt-4o": PriceFeed.Rates(input: 2, cachedInput: 1, output: 8), "gpt-4o-2024-08-06": PriceFeed.Rates(input: 2, cachedInput: 1, output: 8)]
+        let catalog = TokenPricingCatalog.builtIn.overlaid(feed)
+        try expect(catalog.modelID(for: "gpt-4o-2024-08-06") == "gpt-4o", "feed-only dated snapshots must count toward their base model")
+        try expect(TokenPricingCatalog.humanDisplayName(for: "claude-3-5-sonnet-20241022") == "Claude 3.5 Sonnet", "dated Claude ids must format cleanly")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("history.json")
+        try Data("not json".utf8).write(to: file)
+        let store = PlanUsageHistoryStore(fileURL: file)
+        let now = Date()
+        _ = store.record(sampleSnapshot(source: .live, stale: false, email: nil, lastUpdatedAt: now), at: now)
+        let kept = try String(contentsOf: file.appendingPathExtension("unreadable"), encoding: .utf8)
+        try expect(kept == "not json", "an unreadable history file must be kept, not overwritten")
+        try expect(store.load().samples.count == 1, "history should keep recording after an unreadable file")
     }
 
     private func testClaudeCodeUsage() throws {
@@ -821,12 +880,8 @@ struct SelfTestRunner {
         let missing = try ClaudeCodeTokenUsageSource(projectsRootURL: root.appendingPathComponent("missing")).usageReport()
         try expect(missing.allTime.totalTokens == 0, "missing projects directory should be an empty report")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("broken.jsonl"), withIntermediateDirectories: true)
-        do {
-            _ = try ClaudeCodeTokenUsageSource(projectsRootURL: root).usageReport()
-        } catch {
-            return
-        }
-        throw CodexUsageError.invalidResponse("unreadable Claude logs should throw")
+        let skipped = try ClaudeCodeTokenUsageSource(projectsRootURL: root).usageReport()
+        try expect(skipped.allTime.totalTokens == refreshed.allTime.totalTokens, "an unreadable Claude log must be skipped, not abort the scan")
     }
 
     private func testPriceFeed() throws {
@@ -886,13 +941,9 @@ struct SelfTestRunner {
         try expect(ClaudeLegacyUsage.backfill(report, from: url, catalog: .builtIn) == report, "recent aggregates cannot produce exact rolling windows")
     }
 
-    private func testUsageComparisons() throws {
+    private func testAllowanceYield() throws {
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let now = try unwrap(
-            calendar.date(from: DateComponents(year: 2026, month: 7, day: 29, hour: 12)),
-            "comparison date missing"
-        )
         let usage: (Int) -> TokenUsagePayload = {
             TokenUsagePayload(
                 inputTokens: $0,
@@ -905,26 +956,13 @@ struct SelfTestRunner {
         let date: (Int, Int, Int) -> Date = { year, month, day in
             calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 10))!
         }
-        var buckets = [
-            TokenUsageBucket(startedAt: date(2026, 5, 31), model: "gpt-5.4", usage: usage(0)),
-            TokenUsageBucket(startedAt: date(2026, 6, 5), model: "gpt-5.4", usage: usage(200)),
-            TokenUsageBucket(startedAt: date(2026, 7, 5), model: "gpt-5.6-sol", usage: usage(300))
-        ]
-        let month = try unwrap(
-            UsageHistoryAnalytics.calendarComparison(from: buckets, component: .month, now: now, calendar: calendar),
-            "month comparison missing"
-        )
-        try expect(month.tokenChangePercent == 50, "equal-elapsed month comparison mismatch")
-        try expect(month.activeDayChangePercent == 50, "active-day intensity comparison mismatch")
-        try expect(month.current.contextLeverage == 2, "context leverage mismatch")
-
         let firstReset = date(2026, 6, 30)
         let secondReset = date(2026, 7, 30)
         let firstStart = date(2026, 6, 24)
         let firstEnd = date(2026, 6, 26)
         let secondStart = date(2026, 7, 24)
         let secondEnd = date(2026, 7, 26)
-        buckets += [
+        let buckets = [
             TokenUsageBucket(startedAt: firstStart.addingTimeInterval(60), model: "gpt-5.4", usesChatGPTCredits: true, usage: usage(1_000)),
             TokenUsageBucket(startedAt: secondStart.addingTimeInterval(60), model: "gpt-5.4", usesChatGPTCredits: true, usage: usage(1_500))
         ]
@@ -938,15 +976,6 @@ struct SelfTestRunner {
         try expect(yield.current?.tokensPerPoint == 150, "current allowance yield mismatch")
         try expect(yield.previous?.tokensPerPoint == 100, "previous allowance yield mismatch")
         try expect(yield.changePercent == 50, "allowance yield comparison mismatch")
-
-        var snapshot = sampleSnapshot(source: .live, stale: false, email: nil, lastUpdatedAt: now)
-        snapshot.secondary = RateLimitWindowSnapshot(
-            usedPercent: 50,
-            windowDurationMins: 10_080,
-            resetsAt: now.addingTimeInterval(3.5 * 24 * 60 * 60)
-        )
-        let pace = try unwrap(UsageHistoryAnalytics.planPace(snapshot: snapshot, now: now), "plan pace missing")
-        try expect(abs(pace.multiplier - 1) < 0.001 && pace.projectedPercent == 100, "plan pace mismatch")
     }
 
     private func testSubscriptionValue() throws {

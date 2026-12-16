@@ -2,6 +2,8 @@ import Foundation
 
 struct TokenUsageHistory: Codable, Equatable {
     var buckets: [TokenUsageBucket]
+    /// Codex `.jsonl.zst` logs left out because zstd is not installed.
+    var skippedCompressedLogs: Int? = nil
 }
 
 struct TokenUsageBucket: Codable, Equatable {
@@ -26,23 +28,30 @@ struct PlanUsageHistory: Codable, Equatable {
     var samples: [PlanUsageSample] = []
 }
 
+/// Main-thread use only: keeps samples in memory and writes them on a background queue.
 final class PlanUsageHistoryStore: @unchecked Sendable {
     private let fileURL: URL
     private let fileManager: FileManager
-    private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let writer = DispatchQueue(label: "CodexPeek.PlanUsageHistoryStore", qos: .utility)
+    private var cached: PlanUsageHistory?
 
     init(fileURL: URL, fileManager: FileManager = .default) {
         self.fileURL = fileURL
         self.fileManager = fileManager
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     }
 
     func load() -> PlanUsageHistory {
-        guard let data = try? Data(contentsOf: fileURL),
-              let history = try? decoder.decode(PlanUsageHistory.self, from: data) else {
-            return PlanUsageHistory()
+        if let cached { return cached }
+        let loaded = (try? Data(contentsOf: fileURL)).flatMap { try? decoder.decode(PlanUsageHistory.self, from: $0) }
+        if loaded == nil, fileManager.fileExists(atPath: fileURL.path) {
+            // Never overwrite 180 days of samples we could not read; keep the file for recovery.
+            let aside = fileURL.appendingPathExtension("unreadable")
+            try? fileManager.removeItem(at: aside)
+            try? fileManager.moveItem(at: fileURL, to: aside)
         }
+        let history = loaded ?? PlanUsageHistory()
+        cached = history
         return history
     }
 
@@ -69,9 +78,11 @@ final class PlanUsageHistoryStore: @unchecked Sendable {
         let cutoff = date.addingTimeInterval(-180 * 24 * 60 * 60)
         history.samples = history.samples.filter { $0.recordedAt >= cutoff }
         history.samples.append(sample)
-        try? fileManager.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? encoder.encode(history) {
-            try? data.write(to: fileURL, options: .atomic)
+        cached = history
+        let saved = history
+        writer.async { [self] in
+            try? fileManager.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(saved).write(to: fileURL, options: .atomic)
         }
         return history
     }
@@ -98,48 +109,6 @@ struct DailyTokenUsage {
     }
 }
 
-struct UsagePeriodStats {
-    var usage = TokenUsagePayload.zero
-    var activeDays = 0
-    var modelTokens: [String: Int] = [:]
-
-    var activeDayAverage: Double? {
-        activeDays > 0 ? Double(usage.totalTokens) / Double(activeDays) : nil
-    }
-
-    var contextLeverage: Double? {
-        guard usage.inputTokens > 0 else { return nil }
-        let uncached = usage.inputTokens - usage.cachedInputTokens
-        return uncached > 0 ? Double(usage.inputTokens) / Double(uncached) : .infinity
-    }
-}
-
-struct UsagePeriodComparison {
-    let current: UsagePeriodStats
-    let previous: UsagePeriodStats
-    let hasCompleteBaseline: Bool
-
-    var tokenChangePercent: Int? {
-        guard hasCompleteBaseline else { return nil }
-        return Self.percentChange(current.usage.totalTokens, from: previous.usage.totalTokens)
-    }
-
-    var activeDayChangePercent: Int? {
-        guard hasCompleteBaseline else { return nil }
-        guard let current = current.activeDayAverage, let previous = previous.activeDayAverage else { return nil }
-        return Self.percentChange(current, from: previous)
-    }
-
-    private static func percentChange<T: BinaryInteger>(_ current: T, from previous: T) -> Int? {
-        percentChange(Double(current), from: Double(previous))
-    }
-
-    private static func percentChange(_ current: Double, from previous: Double) -> Int? {
-        guard previous > 0 else { return nil }
-        return Int((((current / previous) - 1) * 100).rounded())
-    }
-}
-
 struct AllowanceYieldSample {
     let resetAt: Date
     let tokensPerPoint: Double
@@ -154,11 +123,6 @@ struct AllowanceYieldComparison {
         guard let current, let previous, previous.tokensPerPoint > 0 else { return nil }
         return Int((((current.tokensPerPoint / previous.tokensPerPoint) - 1) * 100).rounded())
     }
-}
-
-struct PlanPace {
-    let multiplier: Double
-    let projectedPercent: Int
 }
 
 struct SubscriptionModelValue: Equatable {
@@ -189,18 +153,6 @@ struct SubscriptionValueReport {
 }
 
 enum UsageHistoryAnalytics {
-    static func usage(
-        from buckets: [TokenUsageBucket],
-        since start: Date,
-        before end: Date
-    ) -> TokenUsagePayload {
-        var usage = TokenUsagePayload.zero
-        for bucket in buckets where bucket.startedAt >= start && bucket.startedAt < end {
-            usage.add(bucket.usage)
-        }
-        return usage
-    }
-
     static func dailyUsage(
         from buckets: [TokenUsageBucket],
         days: Int,
@@ -256,63 +208,6 @@ enum UsageHistoryAnalytics {
         }
     }
 
-    static func todayComparison(
-        from buckets: [TokenUsageBucket],
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> (today: Int, yesterday: Int) {
-        let today = calendar.startOfDay(for: now)
-        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: today),
-              let yesterdayCutoff = calendar.date(byAdding: .day, value: -1, to: now) else {
-            return (0, 0)
-        }
-
-        var result = (today: 0, yesterday: 0)
-        for bucket in buckets {
-            if bucket.startedAt >= today && bucket.startedAt <= now {
-                result.today += bucket.usage.totalTokens
-            } else if bucket.startedAt >= yesterday && bucket.startedAt <= yesterdayCutoff {
-                result.yesterday += bucket.usage.totalTokens
-            }
-        }
-        return result
-    }
-
-    static func calendarComparison(
-        from buckets: [TokenUsageBucket],
-        component: Calendar.Component,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> UsagePeriodComparison? {
-        guard let currentInterval = calendar.dateInterval(of: component, for: now),
-              let previousProbe = calendar.date(byAdding: .second, value: -1, to: currentInterval.start),
-              let previousInterval = calendar.dateInterval(of: component, for: previousProbe) else {
-            return nil
-        }
-        let elapsed = now.timeIntervalSince(currentInterval.start)
-        let previousEnd = min(previousInterval.end, previousInterval.start.addingTimeInterval(elapsed))
-        return UsagePeriodComparison(
-            current: periodStats(from: buckets, since: currentInterval.start, before: now, calendar: calendar),
-            previous: periodStats(from: buckets, since: previousInterval.start, before: previousEnd, calendar: calendar),
-            hasCompleteBaseline: buckets.map(\.startedAt).min().map { $0 <= previousInterval.start } == true
-        )
-    }
-
-    static func rollingComparison(
-        from buckets: [TokenUsageBucket],
-        days: Int,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> UsagePeriodComparison {
-        let currentStart = calendar.date(byAdding: .day, value: -days, to: now) ?? now
-        let previousStart = calendar.date(byAdding: .day, value: -days, to: currentStart) ?? currentStart
-        return UsagePeriodComparison(
-            current: periodStats(from: buckets, since: currentStart, before: now, calendar: calendar),
-            previous: periodStats(from: buckets, since: previousStart, before: currentStart, calendar: calendar),
-            hasCompleteBaseline: buckets.map(\.startedAt).min().map { $0 <= previousStart } == true
-        )
-    }
-
     static func allowanceYield(
         from buckets: [TokenUsageBucket],
         history: PlanUsageHistory
@@ -347,23 +242,6 @@ enum UsageHistoryAnalytics {
         return AllowanceYieldComparison(current: samples.first, previous: samples.dropFirst().first)
     }
 
-    static func planPace(snapshot: CodexUsageSnapshot?, now: Date = Date()) -> PlanPace? {
-        guard snapshot?.isStale == false,
-              let window = snapshot?.weeklyWindow,
-              let durationMinutes = window.windowDurationMins,
-              durationMinutes > 0,
-              let resetsAt = window.resetsAt else {
-            return nil
-        }
-        let duration = TimeInterval(durationMinutes * 60)
-        let elapsed = min(max(now.timeIntervalSince(resetsAt.addingTimeInterval(-duration)) / duration, 0), 1)
-        guard elapsed > 0 else { return nil }
-        return PlanPace(
-            multiplier: Double(window.usedPercent) / (elapsed * 100),
-            projectedPercent: Int((Double(window.usedPercent) / elapsed).rounded())
-        )
-    }
-
     static func modelTotals(from days: [DailyTokenUsage]) -> [SubscriptionModelValue] {
         var totals: [String: TokenUsagePayload] = [:]
         var costs: [String: Decimal] = [:]
@@ -380,41 +258,6 @@ enum UsageHistoryAnalytics {
         return totals.map { model, usage in
             SubscriptionModelValue(model: model, usage: usage, cost: costs[model], hasUnpricedUsage: unpriced.contains(model))
         }.sorted { $0.usage.totalTokens > $1.usage.totalTokens }
-    }
-
-    private static func periodStats(
-        from buckets: [TokenUsageBucket],
-        since start: Date,
-        before end: Date,
-        calendar: Calendar
-    ) -> UsagePeriodStats {
-        var result = UsagePeriodStats()
-        var days = Set<Date>()
-        for bucket in buckets where bucket.startedAt >= start && bucket.startedAt < end {
-            result.usage.add(bucket.usage)
-            result.modelTokens[bucket.model, default: 0] += bucket.usage.totalTokens
-            days.insert(calendar.startOfDay(for: bucket.startedAt))
-        }
-        result.activeDays = days.count
-        return result
-    }
-
-    static func weeklyPointsToday(
-        from history: PlanUsageHistory,
-        current: CodexUsageSnapshot?,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> Int? {
-        guard let latest = current?.secondary,
-              let first = history.samples.first(where: {
-                  calendar.isDate($0.recordedAt, inSameDayAs: now) &&
-                  $0.secondaryResetsAt == latest.resetsAt &&
-                  $0.secondaryPercent != nil
-              }),
-              let percent = first.secondaryPercent else {
-            return nil
-        }
-        return max(0, latest.usedPercent - percent)
     }
 
     static func availableHistoryDays(
