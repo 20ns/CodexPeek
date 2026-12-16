@@ -7,6 +7,7 @@ final class CodexAppOpener: @unchecked Sendable {
     private let codexAppURL: URL
     private let codexBundleIdentifier: String
     private let runningApplicationsProvider: (String) -> [NSRunningApplication]
+    private let applicationLauncher: (URL) async throws -> Void
 
     init(
         executableLocator: CodexExecutableLocating = DefaultCodexExecutableLocator(),
@@ -15,6 +16,9 @@ final class CodexAppOpener: @unchecked Sendable {
         codexBundleIdentifier: String = "com.openai.codex",
         runningApplicationsProvider: @escaping (String) -> [NSRunningApplication] = { bundleIdentifier in
             NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        },
+        applicationLauncher: @escaping (URL) async throws -> Void = { url in
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
     ) {
         self.executableLocator = executableLocator
@@ -22,6 +26,7 @@ final class CodexAppOpener: @unchecked Sendable {
         self.codexAppURL = codexAppURL
         self.codexBundleIdentifier = codexBundleIdentifier
         self.runningApplicationsProvider = runningApplicationsProvider
+        self.applicationLauncher = applicationLauncher
     }
 
     func openCodex(relaunchIfRunning: Bool) async throws {
@@ -33,7 +38,7 @@ final class CodexAppOpener: @unchecked Sendable {
             }
 
             _ = try workspaceStateStore.sanitizePersistedWorkspaceState()
-            try launchCodexApp()
+            try await applicationLauncher(codexAppURL)
             return
         }
 
@@ -59,13 +64,12 @@ final class CodexAppOpener: @unchecked Sendable {
 
     func launchLoginInTerminal(environment: [String: String]) throws {
         let executableURL = try executableLocator.findExecutableURL()
-        let path = environment["PATH"] ?? ProcessInfo.processInfo.environment["PATH"] ?? ""
         let codexHome = environment["CODEX_HOME"] ?? ""
         let command = [
             "clear",
             "echo 'CodexPeek account sign-in'",
             "echo",
-            "env PATH=\(shellQuoted(path)) CODEX_HOME=\(shellQuoted(codexHome)) \(shellQuoted(executableURL.path)) login"
+            "CODEX_HOME=\(shellQuoted(codexHome)) \(shellQuoted(executableURL.path)) login"
         ].joined(separator: "; ")
 
         try runProcess(
@@ -113,19 +117,6 @@ final class CodexAppOpener: @unchecked Sendable {
         throw CodexUsageError.processFailed("Codex app did not quit cleanly")
     }
 
-    private func launchCodexApp() throws {
-        let executableURL = codexAppURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent("Codex")
-
-        try runDetachedProcess(
-            executableURL: executableURL,
-            arguments: [],
-            environment: ProcessInfo.processInfo.environment
-        )
-    }
-
     private func activateRunningCodexAppIfPresent() -> Bool {
         guard let app = runningApplicationsProvider(codexBundleIdentifier).first else {
             return false
@@ -143,23 +134,11 @@ final class CodexAppOpener: @unchecked Sendable {
         )
     }
 
-    private func runDetachedProcess(
-        executableURL: URL,
-        arguments: [String],
-        environment: [String: String]
-    ) throws {
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = arguments
-        process.environment = environment
-
-        try process.run()
-    }
-
     private func runProcess(
         executableURL: URL,
         arguments: [String],
-        environment: [String: String]
+        environment: [String: String],
+        timeout: TimeInterval = 15
     ) throws {
         let process = Process()
         let stderrPipe = Pipe()
@@ -169,8 +148,13 @@ final class CodexAppOpener: @unchecked Sendable {
         process.standardError = stderrPipe
         process.environment = environment
 
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        process.waitUntilExit()
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            throw CodexUsageError.timedOut
+        }
 
         guard process.terminationStatus == 0 else {
             let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?

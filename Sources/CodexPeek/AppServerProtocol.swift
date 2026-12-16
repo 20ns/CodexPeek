@@ -113,9 +113,8 @@ struct AppServerResponseIdentifier: Decodable {
     let id: Int?
 }
 
-struct AppServerInitializeResponse: Decodable {
-    let userAgent: String
-}
+/// The initialize result is never read, so any shape is accepted.
+struct AppServerInitializeResponse: Decodable {}
 
 struct AppServerTypedEnvelope<Result: Decodable>: Decodable {
     let id: Int

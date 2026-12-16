@@ -67,7 +67,12 @@ final class CodexDesktopAuthStore: @unchecked Sendable {
            let owner = profiles.first(where: { $0.id == ownerProfileID && $0.kind == .managed }),
            fileManager.fileExists(atPath: systemAuthURL.path) {
             if try systemAuthBelongs(to: owner) {
-                _ = try syncAuthIfNeeded(from: systemAuthURL, to: owner.authURL)
+                // Both copies can be refreshed (Desktop writes the system one, our app-server the managed one): newest wins.
+                if lastRefresh(of: owner.authURL) > lastRefresh(of: systemAuthURL) {
+                    _ = try syncAuthIfNeeded(from: owner.authURL, to: systemAuthURL)
+                } else {
+                    _ = try syncAuthIfNeeded(from: systemAuthURL, to: owner.authURL)
+                }
             }
             return
         }
@@ -95,7 +100,7 @@ final class CodexDesktopAuthStore: @unchecked Sendable {
             guard fileManager.fileExists(atPath: defaultSnapshotURL.path) else {
                 throw CodexUsageError.invalidResponse("Default account is not signed in")
             }
-            let changed = try syncAuthIfNeeded(from: defaultSnapshotURL, to: systemAuthURL)
+            let changed = try syncAuthIfNeeded(from: defaultSnapshotURL, to: systemAuthURL, backUpUnknownAmong: profiles)
             try saveOwnerProfileID(profile.id)
             return changed
         case .managed:
@@ -105,7 +110,7 @@ final class CodexDesktopAuthStore: @unchecked Sendable {
             if try shouldSyncDefaultFromCurrentSystemAuth(among: profiles) {
                 try syncDefaultSnapshotFromSystemAuth()
             }
-            let changed = try syncAuthIfNeeded(from: profile.authURL, to: systemAuthURL)
+            let changed = try syncAuthIfNeeded(from: profile.authURL, to: systemAuthURL, backUpUnknownAmong: profiles)
             try saveOwnerProfileID(profile.id)
             return changed
         }
@@ -237,11 +242,16 @@ final class CodexDesktopAuthStore: @unchecked Sendable {
         try createPrivateDirectory(at: ownerStateURL.deletingLastPathComponent())
 
         let data = try encoder.encode(DesktopAuthOwnerState(profileID: profileID))
-        try data.write(to: ownerStateURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ownerStateURL.path)
+        try writePrivate(data, to: ownerStateURL)
     }
 
-    private func syncAuthIfNeeded(from sourceURL: URL, to destinationURL: URL) throws -> Bool {
+    /// When `profiles` is given, `destinationURL` is the live ~/.codex/auth.json: a login that belongs to no
+    /// known profile (e.g. `codex login` run outside the app) is backed up before it is replaced.
+    private func syncAuthIfNeeded(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        backUpUnknownAmong profiles: [AccountProfile]? = nil
+    ) throws -> Bool {
         let sourceExists = fileManager.fileExists(atPath: sourceURL.path)
         let destinationExists = fileManager.fileExists(atPath: destinationURL.path)
 
@@ -255,12 +265,51 @@ final class CodexDesktopAuthStore: @unchecked Sendable {
             if destinationData == sourceData {
                 return false
             }
+            if let profiles {
+                try backUpIfUnknown(destinationData, among: profiles)
+            }
         }
 
         try createPrivateDirectory(at: destinationURL.deletingLastPathComponent())
-        try sourceData.write(to: destinationURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destinationURL.path)
+        try writePrivate(sourceData, to: destinationURL)
         return true
+    }
+
+    private func backUpIfUnknown(_ authData: Data, among profiles: [AccountProfile]) throws {
+        let account = try? AuthJSONAccountInfoSource(authURL: systemAuthURL, fileManager: fileManager).loadAccountSnapshot()
+        let knownURLs = [defaultSnapshotURL] + profiles.filter { $0.kind == .managed }.map(\.authURL)
+        for url in knownURLs {
+            guard let knownData = try? Data(contentsOf: url) else { continue }
+            if knownData == authData { return }
+            let known = try? AuthJSONAccountInfoSource(authURL: url, fileManager: fileManager).loadAccountSnapshot()
+            if let account, let known, account.matchesIdentity(of: known) { return }
+        }
+
+        let backupURL = systemAuthURL.deletingLastPathComponent()
+            .appendingPathComponent("auth.json.bak-\(Int(Date().timeIntervalSince1970))")
+        try writePrivate(authData, to: backupURL)
+    }
+
+    private func lastRefresh(of url: URL) -> Date {
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = object["last_refresh"] as? String else {
+            return .distantPast
+        }
+        return Formatters.parseISO8601(text) ?? .distantPast
+    }
+
+    /// Creates the file at 0600 from the start (no world-readable window), then renames it into place.
+    private func writePrivate(_ data: Data, to url: URL) throws {
+        let temporaryURL = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        guard fileManager.createFile(atPath: temporaryURL.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        guard rename(temporaryURL.path, url.path) == 0 else {
+            let code = errno
+            try? fileManager.removeItem(at: temporaryURL)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 
     private func createPrivateDirectory(at url: URL) throws {

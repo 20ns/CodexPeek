@@ -36,6 +36,7 @@ struct SelfTestRunner {
         try testRateLimitBucketClassifier()
         try await testMockClientIntegration()
         try await testCodexLaunch()
+        try await testCodexHelperResilience()
         try await testAntigravityUsage()
         print("All self-tests passed.")
     }
@@ -1783,45 +1784,104 @@ struct SelfTestRunner {
         let tempDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let appURL = tempDirectory.appendingPathComponent("Codex.app", isDirectory: true)
-        let macOSURL = appURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-        try FileManager.default.createDirectory(at: macOSURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appURL, withIntermediateDirectories: true)
 
-        let outputURL = tempDirectory.appendingPathComponent("launch-env.txt")
-        let executableURL = macOSURL.appendingPathComponent("Codex")
-        let script = """
-        #!/bin/sh
-        printf 'launched' > "\(outputURL.path)"
-        """
-        try Data(script.utf8).write(to: executableURL)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executableURL.path)
-
+        let launched = LockedURLBox()
         let opener = CodexAppOpener(
-            executableLocator: StubExecutableLocator(url: executableURL),
+            executableLocator: StubExecutableLocator(url: appURL),
             workspaceStateStore: CodexWorkspaceStateStore(
                 fileManager: .default,
                 globalStateURL: tempDirectory.appendingPathComponent(".codex-global-state.json")
             ),
             codexAppURL: appURL,
             codexBundleIdentifier: "test.codex",
-            runningApplicationsProvider: { _ in [] }
+            runningApplicationsProvider: { _ in [] },
+            applicationLauncher: { launched.url = $0 }
         )
 
         try await opener.openCodex(relaunchIfRunning: false)
+        try expect(launched.url == appURL, "Codex app launch did not go through the application launcher")
+    }
 
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: outputURL.path) {
-                let contents = try String(contentsOf: outputURL, encoding: .utf8)
-                try expect(contents == "launched", "Codex app launch did not execute")
-                return
-            }
+    private func testCodexHelperResilience() async throws {
+        let tempDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
 
-            try await Task.sleep(for: .milliseconds(100))
+        // A helper that dies at once must surface its stderr immediately, not after the timeout.
+        let scriptURL = tempDirectory.appendingPathComponent("dead-codex.sh")
+        try Data("#!/bin/sh\necho 'env: node: not found' >&2\nexit 127\n".utf8).write(to: scriptURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        let started = Date()
+        do {
+            _ = try await CodexCLIProtocolClient(
+                executableLocator: StubExecutableLocator(url: scriptURL),
+                arguments: [],
+                timeout: 5
+            ).fetchUsageSnapshot()
+            throw CodexUsageError.invalidResponse("dead helper should fail")
+        } catch CodexUsageError.processFailed(let message) {
+            try expect(message.contains("node: not found"), "early exit should report stderr")
+            try expect(Date().timeIntervalSince(started) < 4, "early exit should fail fast")
         }
 
-        throw CodexUsageError.invalidResponse("Codex app launch test timed out")
+        // Cached and session-log readings drop windows that already reset.
+        let now = Date()
+        let expired = RateLimitWindowSnapshot(usedPercent: 100, windowDurationMins: 10080, resetsAt: now.addingTimeInterval(-3600))
+        let active = RateLimitWindowSnapshot(usedPercent: 10, windowDurationMins: 300, resetsAt: now.addingTimeInterval(3600))
+        var reading = sampleSnapshot(source: .live, stale: false, email: nil)
+        reading.primary = active
+        reading.secondary = expired
+        let cachedReading = reading.withSource(.cache, stale: true, now: now)
+        try expect(cachedReading.primary == active && cachedReading.secondary == nil, "expired window should be dropped from cache")
+        try expect(reading.withSource(.live, stale: false, now: now).secondary == expired, "live reading should keep its windows")
+        let repository = UsageRepository(
+            liveSource: StubLiveSource(result: .failure(CodexUsageError.timedOut)),
+            sessionLogSource: StubSessionSource(snapshot: nil),
+            cacheStore: InMemoryStore(snapshot: reading),
+            accountInfoSource: StubAccountInfoSource(snapshot: nil)
+        )
+        let startup = await repository.loadCachedSnapshot()
+        try expect(startup?.source == .cache && startup?.isStale == true, "startup cache should not claim to be live")
+
+        // Auth switching: a foreign login is backed up (0600), and the newest refresh wins.
+        let homeURL = tempDirectory.appendingPathComponent("home", isDirectory: true)
+        let managedURL = tempDirectory.appendingPathComponent("managed", isDirectory: true)
+        try FileManager.default.createDirectory(at: homeURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: managedURL, withIntermediateDirectories: true)
+        let systemAuthURL = homeURL.appendingPathComponent("auth.json")
+        let managedAuthURL = managedURL.appendingPathComponent("auth.json")
+        let managed = AccountProfile(id: "managed", name: "Managed", homePath: managedURL.path, kind: .managed)
+        let ownerStateURL = tempDirectory.appendingPathComponent("owner.json")
+        try Data(#"{"profileID":"managed"}"#.utf8).write(to: ownerStateURL)
+        let store = CodexDesktopAuthStore(
+            fileManager: .default,
+            systemHomeURL: homeURL,
+            defaultSnapshotURL: tempDirectory.appendingPathComponent("default/auth.json"),
+            ownerStateURL: ownerStateURL
+        )
+
+        let foreign = authDocument(email: "foreign@example.com", marker: "foreign")
+        try Data(foreign.utf8).write(to: systemAuthURL)
+        try Data(authDocument(email: "managed@example.com", marker: "managed").utf8).write(to: managedAuthURL)
+        _ = try store.prepareSystemAuth(for: managed, among: [managed])
+        let backups = try FileManager.default.contentsOfDirectory(atPath: homeURL.path).filter { $0.hasPrefix("auth.json.bak-") }
+        try expect(backups.count == 1, "unknown system login should be backed up before overwrite")
+        let backupURL = homeURL.appendingPathComponent(try unwrap(backups.first, "missing backup"))
+        let backedUp = try String(contentsOf: backupURL, encoding: .utf8)
+        try expect(backedUp == foreign, "backup should hold the replaced login")
+        let permissions = try FileManager.default.attributesOfItem(atPath: backupURL.path)[.posixPermissions] as? Int
+        try expect(permissions == 0o600, "backup should be private")
+
+        let older = authDocument(email: "managed@example.com", marker: "older").replacingOccurrences(of: "{\n", with: "{\n  \"last_refresh\": \"2026-01-01T00:00:00.000000Z\",\n")
+        let newer = authDocument(email: "managed@example.com", marker: "newer").replacingOccurrences(of: "{\n", with: "{\n  \"last_refresh\": \"2026-02-01T00:00:00.123456Z\",\n")
+        try Data(older.utf8).write(to: systemAuthURL)
+        try Data(newer.utf8).write(to: managedAuthURL)
+        try store.reconcileSystemAuth(among: [managed])
+        let managedAfter = try String(contentsOf: managedAuthURL, encoding: .utf8)
+        let systemAfter = try String(contentsOf: systemAuthURL, encoding: .utf8)
+        try expect(managedAfter == newer, "stale system copy must not overwrite a newer managed refresh")
+        try expect(systemAfter == newer, "newer managed refresh should reach the system copy")
     }
 
     private func sampleSnapshot(
@@ -2077,6 +2137,10 @@ private struct StubAccountInfoSource: AccountInfoSource {
     func loadAccountSnapshot() throws -> CodexAccountSnapshot? {
         snapshot
     }
+}
+
+private final class LockedURLBox: @unchecked Sendable {
+    var url: URL?
 }
 
 private struct StubExecutableLocator: CodexExecutableLocating {
