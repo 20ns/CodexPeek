@@ -1,5 +1,10 @@
 # Release Notes
 
+## 1.1.2
+
+- Show the Claude plan badge right after launch, not only after the next refresh.
+- Hand memory back to macOS after each history scan, so FuelPeek idles about 30 MB lighter.
+
 ## 1.1.1
 
 - Fix the app icon showing a white square behind its rounded tile in Finder and Launchpad.

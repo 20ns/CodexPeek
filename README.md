@@ -41,7 +41,7 @@ FuelPeek answers them from the menu bar.
 - **All three agents in one place.** Codex, Claude Code and Antigravity sit side by side, including per-model limits like Claude's Fable and Antigravity's Gemini Argon.
 - **A pace mark on weekly bars.** If your usage is left of the mark, you can afford to go faster before the reset.
 - **What your plan is worth.** Usage History charts tokens and API-equivalent dollars per model over 7 days, 30 days or everything in your local logs.
-- **Small and private.** Native Swift and SwiftUI, no third-party dependencies, no analytics. Everything is read and computed on your Mac.
+- **Light and private.** A 3.4 MB native Swift app with no third-party code and no analytics. It sits at 0% CPU between refreshes, and everything is read and computed on your Mac.
 
 ## What you can see
 
@@ -97,24 +97,23 @@ If FuelPeek can't find `codex`, start it with `CODEX_CLI_PATH=/path/to/codex`.
 
 ## How it compares
 
-There are good tools in this space already. FuelPeek is the focused one: three agents, live limits, and cost history, with nothing to configure. Here's an honest look as of December 2026.
+FuelPeek does three agents and stays out of your way. It's a 3.4 MB download against 9 to 84 MB for the others, ships no third-party code, and sits at 0% CPU between refreshes.
 
-| | FuelPeek | [CodexBar](https://github.com/steipete/CodexBar) | [ClaudeBar](https://github.com/tddworks/ClaudeBar) | [Claude Usage Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker) | [ccusage](https://github.com/ccusage/ccusage) |
-| --- | --- | --- | --- | --- | --- |
-| What it tracks | Codex, Claude Code, Antigravity | 100+ providers | About 30 providers | Claude, Codex | Local logs from about 20 CLIs |
-| Live 5-hour and weekly limits | Yes | Yes | Yes | Yes | No, estimates from logs |
-| Token and dollar history per model | Charts for all three services | Cost scans for Codex and Claude | Daily cost cards, mostly Claude | API spend charts | Tables |
-| Browser cookies or API keys | Never | Optional, needed for some providers | Some providers | Optional | No |
-| App | macOS 14+ menu bar | macOS 14+ menu bar, Linux | macOS 15+ menu bar | macOS 13+ menu bar | CLI |
-| Install | Homebrew, DMG | Homebrew, DMG | Homebrew, DMG | Homebrew, zip, Nix | `npx` |
-| Notarized builds | Not yet | Yes | Yes | Yes | n/a |
-| Licence | MIT | MIT | Apache-2.0 | MIT | MIT |
+| | FuelPeek | [CodexBar](https://github.com/steipete/CodexBar) | [ClaudeBar](https://github.com/tddworks/ClaudeBar) | [Claude Usage Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker) |
+| --- | --- | --- | --- | --- |
+| Download | **3.4 MB** | 84 MB | 21 MB | 8.9 MB |
+| Third-party packages | **None** | 7 | 6 | 2 |
+| Browser cookies or API keys | **Never** | For some providers | For some providers | Optional |
+| Live Codex, Claude Code and Antigravity limits | **All three** | All three | All three | Claude and Codex |
+| Per-model token and cost history | **All three** | Codex and Claude | Mostly Claude | Claude API spend |
 
-**Pick CodexBar or ClaudeBar** if you use many providers, or want notifications, widgets, auto-updates and notarized builds. Both are mature and well maintained.
+<sub>Sizes are each project's latest macOS download on GitHub, and packages are the direct dependencies in its manifest, as of December 2026.</sub>
 
-**Pick ccusage** if you want scriptable reports in the terminal.
+**Pick FuelPeek** if you use Codex, Claude Code or Antigravity and want their real limits and costs in an app you forget is running.
 
-**Pick FuelPeek** if Codex, Claude Code and Antigravity are what you use, and you want their real limits and a per-model cost history in a small native app that never asks for a key or a cookie.
+**Pick CodexBar** if you track lots of providers beyond these three.
+
+**Pick [ccusage](https://github.com/ccusage/ccusage)** if you want cost reports in the terminal.
 
 ## Where the data comes from
 

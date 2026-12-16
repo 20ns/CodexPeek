@@ -216,6 +216,11 @@ final class AppController: NSObject, NSPopoverDelegate {
             self.refreshClaudeAccountUsage()
             self.refreshAgyUsage()
             self.fetchAgyUsage()
+            // The quota fetch reloads the plan, but it may not be due yet at launch.
+            if self.claudeEnabled, self.claudeUsageTask == nil {
+                self.claudePlan = await Task.detached(priority: .utility) { ClaudeCodePlan.load() }.value
+                self.render()
+            }
         }
         showWelcomeOnce()
     }
@@ -1174,6 +1179,8 @@ final class AppController: NSObject, NSPopoverDelegate {
                 report = nil
             } else {
                 let scan = Task.detached(priority: .utility) {
+                    // A scan frees tens of MB; without this malloc keeps them and Activity Monitor counts them.
+                    defer { malloc_zone_pressure_relief(nil, 0) }
                     try Task.checkCancellation()
                     let report = try tokenUsageSource.usageReport()
                     try Task.checkCancellation()
@@ -1227,6 +1234,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             }
             do {
                 let scan = Task.detached(priority: .utility) {
+                    defer { malloc_zone_pressure_relief(nil, 0) }
                     try Task.checkCancellation()
                     let report = try source.usageReport()
                     try Task.checkCancellation()
@@ -1270,6 +1278,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             }
             do {
                 let scan = Task.detached(priority: .utility) {
+                    defer { malloc_zone_pressure_relief(nil, 0) }
                     try Task.checkCancellation()
                     let report = try source.usageReport()
                     try Task.checkCancellation()
