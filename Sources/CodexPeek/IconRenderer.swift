@@ -1,78 +1,59 @@
 import AppKit
 
-@MainActor
-final class StatusIconRenderer {
-    private var cache: [IconCacheKey: NSImage] = [:]
+struct StatusIconRenderer {
+    /// Lazy image: AppKit redraws it per appearance, so the dynamic colours follow light/dark and a tinted menu bar.
+    func render(provider: PopoverProvider, primaryPercent: Int?, secondaryPercent: Int?, refreshState: RefreshState, isWeeklyExhausted: Bool) -> NSImage {
+        NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let effectivePrimaryPercent = isWeeklyExhausted ? 100 : primaryPercent
+            let level: UsageLevel = isWeeklyExhausted ? .critical : UsageLevelResolver.resolve(for: effectivePrimaryPercent)
+            let strokeColor = color(for: level)
+            let primaryRect = NSRect(x: 2, y: 2, width: 12, height: 14)
+            let path = NSBezierPath(roundedRect: primaryRect, xRadius: 3, yRadius: 3)
 
-    func render(primaryPercent: Int?, secondaryPercent: Int?, refreshState: RefreshState, isWeeklyExhausted: Bool) -> NSImage {
-        let cacheKey = IconCacheKey(
-            primaryPercent: primaryPercent,
-            secondaryPercent: secondaryPercent,
-            isRefreshing: refreshState == .refreshing,
-            isWeeklyExhausted: isWeeklyExhausted
-        )
+            strokeColor.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
 
-        if let cached = cache[cacheKey] {
-            return cached
-        }
+            NSGraphicsContext.saveGraphicsState()
+            if let effectivePrimaryPercent {
+                let fillHeight = max(0, min(1, CGFloat(effectivePrimaryPercent) / 100.0)) * (primaryRect.height - 3)
+                let fillRect = NSRect(
+                    x: primaryRect.minX + 1.5,
+                    y: primaryRect.minY + 1.5,
+                    width: primaryRect.width - 3,
+                    height: fillHeight
+                )
+                let clipped = NSBezierPath(roundedRect: primaryRect.insetBy(dx: 1.5, dy: 1.5), xRadius: 2, yRadius: 2)
+                clipped.addClip()
+                color(for: level).withAlphaComponent(refreshAlpha(for: refreshState)).setFill()
+                fillRect.fill()
+            } else {
+                NSColor.tertiaryLabelColor.setStroke()
+                let slash = NSBezierPath()
+                slash.move(to: CGPoint(x: 4, y: 4))
+                slash.line(to: CGPoint(x: 12, y: 12))
+                slash.lineWidth = 1.2
+                slash.stroke()
+            }
+            NSGraphicsContext.restoreGraphicsState()
 
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size)
-
-        image.lockFocus()
-        defer { image.unlockFocus() }
-
-        NSColor.clear.setFill()
-        NSRect(origin: .zero, size: size).fill()
-
-        let effectivePrimaryPercent = isWeeklyExhausted ? 100 : primaryPercent
-        let level: UsageLevel = isWeeklyExhausted ? .critical : UsageLevelResolver.resolve(for: effectivePrimaryPercent)
-        let strokeColor = color(for: level)
-        let primaryRect = NSRect(x: 2, y: 2, width: 12, height: 14)
-        let path = NSBezierPath(roundedRect: primaryRect, xRadius: 3, yRadius: 3)
-
-        strokeColor.setStroke()
-        path.lineWidth = 1.5
-        path.stroke()
-
-        if let effectivePrimaryPercent {
-            let fillHeight = max(0, min(1, CGFloat(effectivePrimaryPercent) / 100.0)) * (primaryRect.height - 3)
-            let fillRect = NSRect(
-                x: primaryRect.minX + 1.5,
-                y: primaryRect.minY + 1.5,
-                width: primaryRect.width - 3,
-                height: fillHeight
+            drawSecondaryBadge(
+                provider: provider,
+                percent: secondaryPercent,
+                refreshState: refreshState,
+                level: isWeeklyExhausted ? .critical : UsageLevelResolver.resolve(for: secondaryPercent),
+                isWeeklyExhausted: isWeeklyExhausted
             )
-            let clipped = NSBezierPath(roundedRect: primaryRect.insetBy(dx: 1.5, dy: 1.5), xRadius: 2, yRadius: 2)
-            clipped.addClip()
-            color(for: level).withAlphaComponent(refreshAlpha(for: refreshState)).setFill()
-            fillRect.fill()
-        } else {
-            NSColor.tertiaryLabelColor.setStroke()
-            let slash = NSBezierPath()
-            slash.move(to: CGPoint(x: 4, y: 4))
-            slash.line(to: CGPoint(x: 12, y: 12))
-            slash.lineWidth = 1.2
-            slash.stroke()
+
+            if case .refreshing = refreshState {
+                NSColor.white.withAlphaComponent(0.4).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 7, y: 7, width: 4, height: 4)).fill()
+            }
+            return true
         }
-
-        drawSecondaryBadge(
-            percent: secondaryPercent,
-            refreshState: refreshState,
-            level: isWeeklyExhausted ? .critical : UsageLevelResolver.resolve(for: secondaryPercent),
-            isWeeklyExhausted: isWeeklyExhausted
-        )
-
-        if case .refreshing = refreshState {
-            NSColor.white.withAlphaComponent(0.4).setFill()
-            NSBezierPath(ovalIn: NSRect(x: 7, y: 7, width: 4, height: 4)).fill()
-        }
-
-        cache[cacheKey] = image
-        return image
     }
 
-    private func drawSecondaryBadge(percent: Int?, refreshState: RefreshState, level: UsageLevel, isWeeklyExhausted: Bool) {
+    private func drawSecondaryBadge(provider: PopoverProvider, percent: Int?, refreshState: RefreshState, level: UsageLevel, isWeeklyExhausted: Bool) {
         let badgeRect = NSRect(x: 10.0, y: 9.0, width: 7, height: 7)
         let badge = NSBezierPath(roundedRect: badgeRect, xRadius: 2.2, yRadius: 2.2)
         let badgeColor = color(for: level).withAlphaComponent(refreshAlpha(for: refreshState))
@@ -87,8 +68,13 @@ final class StatusIconRenderer {
             NSColor.white.withAlphaComponent(0.95).setStroke()
             drawExhaustedGlyph(in: badgeRect)
         } else {
-            NSColor.white.withAlphaComponent(percent == nil ? 0.55 : 0.95).setStroke()
-            drawCodexGlyph(in: badgeRect)
+            // The unavailable badge is a pale grey in dark menu bars, so its glyph takes the opposite tone.
+            (percent == nil ? NSColor.windowBackgroundColor : NSColor.white.withAlphaComponent(0.95)).setStroke()
+            switch provider {
+            case .codex: drawCodexGlyph(in: badgeRect)
+            case .claude: drawClaudeGlyph(in: badgeRect)
+            case .antigravity: drawAntigravityGlyph(in: badgeRect)
+            }
         }
     }
 
@@ -123,6 +109,32 @@ final class StatusIconRenderer {
         bar.stroke()
     }
 
+    /// A three-stroke asterisk, echoing Claude's spark.
+    private func drawClaudeGlyph(in rect: NSRect) {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let path = NSBezierPath()
+        for angle in stride(from: 0.0, to: Double.pi, by: Double.pi / 3) {
+            let dx = CGFloat(cos(angle + .pi / 2)) * 2.1, dy = CGFloat(sin(angle + .pi / 2)) * 2.1
+            path.move(to: CGPoint(x: center.x - dx, y: center.y - dy))
+            path.line(to: CGPoint(x: center.x + dx, y: center.y + dy))
+        }
+        path.lineWidth = 0.95
+        path.lineCapStyle = .round
+        path.stroke()
+    }
+
+    /// An upward chevron, for Antigravity.
+    private func drawAntigravityGlyph(in rect: NSRect) {
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: rect.midX - 2, y: rect.midY - 1.1))
+        path.line(to: CGPoint(x: rect.midX, y: rect.midY + 1.5))
+        path.line(to: CGPoint(x: rect.midX + 2, y: rect.midY - 1.1))
+        path.lineWidth = 1.1
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.stroke()
+    }
+
     private func drawExhaustedGlyph(in rect: NSRect) {
         let line = NSBezierPath()
         line.move(to: CGPoint(x: rect.minX + 1.6, y: rect.midY))
@@ -153,11 +165,4 @@ final class StatusIconRenderer {
             return 0.95
         }
     }
-}
-
-private struct IconCacheKey: Hashable {
-    let primaryPercent: Int?
-    let secondaryPercent: Int?
-    let isRefreshing: Bool
-    let isWeeklyExhausted: Bool
 }

@@ -1,5 +1,6 @@
 @preconcurrency import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -18,6 +19,9 @@ final class AppController: NSObject, NSPopoverDelegate {
     private var agyEnabled: Bool { primaryProvider == .antigravity || defaults.bool(forKey: "agyEnabled") }
     private var showAccountEmail: Bool { defaults.bool(forKey: "showAccountEmail") }
 
+    /// True only on a brand-new install: no provider preference saved and no account state on disk.
+    private let isFirstRun: Bool
+
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
     private let popoverViewModel = PopoverViewModel()
@@ -26,6 +30,7 @@ final class AppController: NSObject, NSPopoverDelegate {
 
     private let iconRenderer = StatusIconRenderer()
     private let launchAtLoginController = LaunchAtLoginController()
+    private var launchAtLoginStatus = SMAppService.Status.notRegistered
     private let codexAppOpener = CodexAppOpener()
     private let codexDesktopAuthStore = CodexDesktopAuthStore()
     private let authFileWatcher = AuthFileWatcher()
@@ -96,6 +101,9 @@ final class AppController: NSObject, NSPopoverDelegate {
     init(accountStore: AccountProfileStore, defaults: UserDefaults = .standard) {
         self.accountStore = accountStore
         self.defaults = defaults
+        // Saved account state also marks an existing install that never touched the provider settings.
+        isFirstRun = ["primaryProvider", "codexEnabled", "claudeEnabled", "agyEnabled"].allSatisfy { defaults.object(forKey: $0) == nil }
+            && !FileManager.default.fileExists(atPath: AccountProfileStore.defaultStateURL().path)
         defaults.register(defaults: [
             "codexEnabled": true,
             "claudeEnabled": true,
@@ -106,7 +114,55 @@ final class AppController: NSObject, NSPopoverDelegate {
         super.init()
     }
 
+    /// Providers whose tools look installed on this Mac, in menu order.
+    nonisolated static func detectInstalledProviders(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [PopoverProvider] {
+        let fileManager = FileManager.default
+        func exists(_ url: URL) -> Bool { fileManager.fileExists(atPath: url.path) }
+        let agyDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            + [home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
+        var found: [PopoverProvider] = []
+        if (try? DefaultCodexExecutableLocator(environment: environment).findExecutableURL()) != nil
+            || exists(home.appendingPathComponent(".codex/auth.json")) {
+            found.append(.codex)
+        }
+        if exists(ClaudeCodeTokenUsageSource.defaultProjectsRoot(environment: environment, homeDirectory: home).deletingLastPathComponent()) {
+            found.append(.claude)
+        }
+        if exists(AntigravityConfig.cliDirectory(environment: environment, homeDirectory: home))
+            || agyDirs.contains(where: { fileManager.isExecutableFile(atPath: $0 + "/agy") }) {
+            found.append(.antigravity)
+        }
+        return found
+    }
+
+    /// A first launch tracks only what is installed, so nobody starts with errors for services they don't use.
+    private func applyFirstRunDetection() {
+        guard isFirstRun else { return }
+        let found = Self.detectInstalledProviders()
+        guard let first = found.first else { return }
+        defaults.set(first.rawValue, forKey: "primaryProvider")
+        defaults.set(found.contains(.codex), forKey: "codexEnabled")
+        defaults.set(found.contains(.claude), forKey: "claudeEnabled")
+        defaults.set(found.contains(.antigravity), forKey: "agyEnabled")
+    }
+
+    /// Opens the popover once on the very first launch, so a new user sees where the app lives.
+    private func showWelcomeOnce() {
+        guard !defaults.bool(forKey: "didShowWelcome") else { return }
+        defaults.set(true, forKey: "didShowWelcome")
+        guard isFirstRun else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !self.popover.isShown else { return }
+            self.togglePopover(nil)
+        }
+    }
+
     func start() {
+        applyFirstRunDetection()
         claudeTokenReport = try? claudeTokenStore.load()
         agyTokenReport = try? agyTokenStore.load()
         configureStatusItem()
@@ -159,6 +215,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             self.refreshAgyUsage()
             self.fetchAgyUsage()
         }
+        showWelcomeOnce()
     }
 
     func popoverWillOpen() {
@@ -168,6 +225,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             refreshState = .failed("Failed to load account profiles")
         }
 
+        launchAtLoginStatus = launchAtLoginController.status
         refreshClaudeUsage()
         refreshAgyUsage()
         render()
@@ -347,13 +405,25 @@ final class AppController: NSObject, NSPopoverDelegate {
     }
 
     private func toggleLaunchAtLogin() {
-        do {
-            try launchAtLoginController.setEnabled(!launchAtLoginController.isEnabled)
-            render()
-        } catch {
-            refreshState = .failed("Launch at login requires a bundled app")
-            render()
+        if launchAtLoginStatus != .requiresApproval {
+            do {
+                try launchAtLoginController.setEnabled(launchAtLoginStatus != .enabled)
+            } catch {
+                closePopover()
+                let alert = NSAlert()
+                alert.messageText = "Couldn't change Launch at Login"
+                alert.informativeText = error.localizedDescription
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
+            launchAtLoginStatus = launchAtLoginController.status
         }
+        if launchAtLoginStatus == .requiresApproval {
+            // macOS wants the user to switch CodexPeek on in Login Items.
+            closePopover()
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        render()
     }
 
     private func openCodex() {
@@ -757,6 +827,7 @@ final class AppController: NSObject, NSPopoverDelegate {
         switch primaryProvider {
         case .codex:
             statusItem.button?.image = iconRenderer.render(
+                provider: .codex,
                 primaryPercent: snapshot?.primary?.usedPercent,
                 secondaryPercent: snapshot?.secondary?.usedPercent,
                 refreshState: refreshState,
@@ -765,6 +836,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             statusItem.button?.setAccessibilityLabel("Codex usage")
         case .claude:
             statusItem.button?.image = iconRenderer.render(
+                provider: .claude,
                 primaryPercent: claudeSnapshot?.fiveHour?.usedPercent,
                 secondaryPercent: claudeSnapshot?.sevenDay?.usedPercent,
                 refreshState: claudeUsageTask != nil ? .refreshing : .idle,
@@ -773,6 +845,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             statusItem.button?.setAccessibilityLabel("Claude Code usage")
         case .antigravity:
             statusItem.button?.image = iconRenderer.render(
+                provider: .antigravity,
                 primaryPercent: agySnapshot?.primaryBucket?.window.usedPercent,
                 secondaryPercent: agySnapshot?.secondaryBucket?.window.usedPercent,
                 refreshState: agyTokenTask != nil ? .refreshing : .idle,
@@ -802,7 +875,7 @@ final class AppController: NSObject, NSPopoverDelegate {
         vm.claudeEnabled = claudeEnabled
         vm.agyEnabled = agyEnabled
         vm.showAccountEmail = showAccountEmail
-        vm.launchAtLogin = launchAtLoginController.isEnabled
+        vm.launchAtLoginStatus = launchAtLoginStatus
 
         vm.codexSnapshot = snapshot
         vm.codexTokenReport = tokenReport
@@ -826,6 +899,8 @@ final class AppController: NSObject, NSPopoverDelegate {
         vm.claudeUsageRefreshing = claudeUsageTask != nil
         vm.claudeUsageError = claudeUsageError
         vm.claudeBridgeEnabled = claudeBridgeEnabled
+        vm.claudeConfigExists = FileManager.default.fileExists(
+            atPath: ClaudeCodeTokenUsageSource.defaultProjectsRoot().deletingLastPathComponent().path)
         vm.claudePlan = claudePlan
 
         vm.agySnapshot = agySnapshot
@@ -1220,8 +1295,16 @@ final class AppController: NSObject, NSPopoverDelegate {
     }
 
     private func startLogin(for profile: AccountProfile) throws {
-        try FileManager.default.createDirectory(at: profile.homeURL, withIntermediateDirectories: true)
-        try codexAppOpener.launchLoginInTerminal(environment: codexEnvironment(for: profile))
+        let fileManager = FileManager.default
+        let homeExisted = fileManager.fileExists(atPath: profile.homeURL.path)
+        try fileManager.createDirectory(at: profile.homeURL, withIntermediateDirectories: true)
+        do {
+            try codexAppOpener.launchLoginInTerminal(environment: codexEnvironment(for: profile))
+        } catch {
+            // Don't leave a stray, empty Codex home behind when the login never started.
+            if !homeExisted { try? fileManager.removeItem(at: profile.homeURL) }
+            throw error
+        }
         pendingLoginProfileID = profile.id
         refreshState = .idle
         try syncAccountStateFromDisk()
@@ -1306,7 +1389,7 @@ final class AppController: NSObject, NSPopoverDelegate {
             return "Finish sign-in in Terminal"
         }
         guard activeAccountSnapshot?.isSignedIn != true else { return nil }
-        return "Sign in this account from Accounts"
+        return "Sign in to see this account's Codex limits."
     }
 
     private var activeAccountSnapshot: CodexAccountSnapshot? {

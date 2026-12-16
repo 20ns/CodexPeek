@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 enum PopoverProvider: String, CaseIterable, Identifiable {
@@ -55,7 +56,7 @@ final class PopoverViewModel: ObservableObject {
     @Published var claudeEnabled = true
     @Published var agyEnabled = true
     @Published var showAccountEmail = false
-    @Published var launchAtLogin = false
+    @Published var launchAtLoginStatus = SMAppService.Status.notRegistered
 
     // Codex
     @Published var codexSnapshot: CodexUsageSnapshot?
@@ -77,6 +78,7 @@ final class PopoverViewModel: ObservableObject {
     @Published var claudeUsageRefreshing = false
     @Published var claudeUsageError: String?
     @Published var claudeBridgeEnabled = false
+    @Published var claudeConfigExists = true
     @Published var claudePlan: String?
 
     // Antigravity (AGY)
@@ -91,11 +93,10 @@ final class PopoverViewModel: ObservableObject {
     @Published var copiedDebugFeedback = false
 
     var enabledProviders: [PopoverProvider] {
-        var list: [PopoverProvider] = []
-        if codexEnabled { list.append(.codex) }
-        if claudeEnabled { list.append(.claude) }
-        if agyEnabled { list.append(.antigravity) }
-        return list
+        // The primary service leads; the rest keep the usual order.
+        let enabled = [(PopoverProvider.codex, codexEnabled), (.claude, claudeEnabled), (.antigravity, agyEnabled)]
+            .filter(\.1).map(\.0)
+        return enabled.filter { $0 == primaryProvider } + enabled.filter { $0 != primaryProvider }
     }
 
     var isAnyRefreshing: Bool {
@@ -278,43 +279,45 @@ struct UsagePopoverView: View {
 
     private var overviewContent: some View {
         VStack(spacing: 0) {
-            if vm.codexEnabled {
-                let sessionWindow = vm.codexSnapshot?.sessionWindow
-                let weeklyWindow = vm.codexSnapshot?.weeklyWindow
-                overviewProviderRow(
-                    provider: .codex,
-                    meta: codexOverviewMeta,
-                    badge: codexOverviewBadge,
-                    leftTitle: shortWindowLabel(sessionWindow, fallback: "5-hour"),
-                    leftWindow: sessionWindow,
-                    rightTitle: shortWindowLabel(weeklyWindow, fallback: "Weekly"),
-                    rightWindow: weeklyWindow,
-                    isLeftDimmed: vm.codexSnapshot?.isWeeklyExhausted == true
-                )
-                Divider().opacity(0.4)
-            }
-
-            if vm.claudeEnabled {
-                overviewProviderRow(
-                    provider: .claude,
-                    meta: claudeOverviewMeta,
-                    badge: claudeOverviewBadge,
-                    leftTitle: "5-hour",
-                    leftWindow: vm.claudeSnapshot?.fiveHour,
-                    rightTitle: "Weekly",
-                    rightWindow: vm.claudeSnapshot?.sevenDay,
-                    isLeftDimmed: false
-                )
-                Divider().opacity(0.4)
-            }
-
-            if vm.agyEnabled {
-                agyOverviewRow
+            ForEach(vm.enabledProviders) { provider in
+                overviewRow(for: provider)
                 Divider().opacity(0.4)
             }
 
             combinedCostStrip
             Divider().opacity(0.4)
+        }
+    }
+
+    @ViewBuilder
+    private func overviewRow(for provider: PopoverProvider) -> some View {
+        switch provider {
+        case .codex:
+            let sessionWindow = vm.codexSnapshot?.sessionWindow
+            let weeklyWindow = vm.codexSnapshot?.weeklyWindow
+            overviewProviderRow(
+                provider: .codex,
+                meta: codexOverviewMeta,
+                badge: codexOverviewBadge,
+                leftTitle: shortWindowLabel(sessionWindow, fallback: "5-hour"),
+                leftWindow: sessionWindow,
+                rightTitle: shortWindowLabel(weeklyWindow, fallback: "Weekly"),
+                rightWindow: weeklyWindow,
+                isLeftDimmed: vm.codexSnapshot?.isWeeklyExhausted == true
+            )
+        case .claude:
+            overviewProviderRow(
+                provider: .claude,
+                meta: claudeOverviewMeta,
+                badge: claudeOverviewBadge,
+                leftTitle: "5-hour",
+                leftWindow: vm.claudeSnapshot?.fiveHour,
+                rightTitle: "Weekly",
+                rightWindow: vm.claudeSnapshot?.sevenDay,
+                isLeftDimmed: false
+            )
+        case .antigravity:
+            agyOverviewRow
         }
     }
 
@@ -621,7 +624,7 @@ struct UsagePopoverView: View {
 
             if let bannerText = codexBannerMessage {
                 alertBanner(title: bannerText.title, subtitle: bannerText.detail, actionTitle: bannerText.actionTitle) {
-                    if vm.codexSignedIn {
+                    if vm.codexSignedIn || codexRefreshFailed {
                         vm.onRefreshAll?()
                     } else {
                         vm.onSignInCodexAccount?()
@@ -768,7 +771,7 @@ struct UsagePopoverView: View {
 
             costBreakdownCard(report: vm.claudeTokenReport, isRefreshing: vm.claudeTokenRefreshing, failed: vm.claudeTokenFailed, sourceName: "Claude Code")
 
-            if !vm.claudeBridgeEnabled || vm.claudeUsageError != nil {
+            if vm.claudeConfigExists && (!vm.claudeBridgeEnabled || vm.claudeUsageError != nil) {
                 HStack(spacing: 6) {
                     Button {
                         vm.onEnableClaudeBridge?()
@@ -977,8 +980,8 @@ struct UsagePopoverView: View {
                     vm.onToggleLaunchAtLogin?()
                 } label: {
                     HStack {
-                        Text("Launch at Login")
-                        if vm.launchAtLogin { Image(systemName: "checkmark") }
+                        Text(vm.launchAtLoginStatus == .requiresApproval ? "Launch at Login (Approve in Settings…)" : "Launch at Login")
+                        if vm.launchAtLoginStatus == .enabled { Image(systemName: "checkmark") }
                     }
                 }
 
@@ -1287,8 +1290,16 @@ struct UsagePopoverView: View {
         return "Local"
     }
 
+    private var codexRefreshFailed: Bool {
+        if case .failed = vm.codexRefreshState { return true }
+        return false
+    }
+
     private var codexBannerMessage: (title: String, detail: String, actionTitle: String)? {
         if case .failed(let message) = vm.codexRefreshState {
+            if message == CodexUsageError.codexExecutableNotFound.errorDescription {
+                return ("Codex CLI not found", "Install the Codex CLI, then retry.", "Retry")
+            }
             return ("Codex refresh failed", message, "Retry")
         }
         if let status = vm.codexAccountStatus {

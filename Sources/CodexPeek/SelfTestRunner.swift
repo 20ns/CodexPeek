@@ -37,6 +37,7 @@ struct SelfTestRunner {
         try await testMockClientIntegration()
         try await testCodexLaunch()
         try await testAntigravityUsage()
+        try testFirstRunProviders()
         print("All self-tests passed.")
     }
 
@@ -1838,6 +1839,23 @@ struct SelfTestRunner {
             lastUpdatedAt: lastUpdatedAt,
             isStale: stale
         )
+    }
+
+    private func testFirstRunProviders() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let env = ["PATH": home.appendingPathComponent("bin").path]
+        // Installed CLIs outside the temp home (e.g. /opt/homebrew/bin) can still count, so check each home marker on its own.
+        func detected() -> [PopoverProvider] { AppController.detectInstalledProviders(environment: env, home: home) }
+        try expect(!detected().contains(.claude), "an empty home should not detect Claude")
+
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try expect(detected().contains(.claude), "~/.claude should detect Claude")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: home.appendingPathComponent(".codex/auth.json"))
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".gemini/antigravity-cli"), withIntermediateDirectories: true)
+        try expect(detected() == [.codex, .claude, .antigravity], "all three should be detected in menu order")
     }
 
     private func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
